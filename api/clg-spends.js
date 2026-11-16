@@ -422,7 +422,8 @@ function buildMessagingChannelData(rows, startTS, endTS, rateUsdByRegion) {
 
     const regionData = byRegion[region];
     const rate = rateUsdByRegion ? rateUsdByRegion[region] : undefined;
-    const spendUsd = typeof rate === 'number' ? sent * rate : 0;
+    // Netcore bills WhatsApp per DELIVERED message, not per message sent.
+    const spendUsd = typeof rate === 'number' ? delivered * rate : 0;
 
     if (!regionData.campaignMeta.has(campaignName)) regionData.campaignMeta.set(campaignName, { ids: new Set(), types: new Set() });
     const meta = regionData.campaignMeta.get(campaignName);
