@@ -1425,6 +1425,24 @@ a.modal-record-company:hover { text-decoration: underline; color: #cbd5e1; }
 }
 .spends-search-clear:hover { color: #e2e8f0; }
 
+.spends-export-btn {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e8f0;
+  background: #1a1f3a;
+  border: 1px solid #232842;
+  border-radius: 8px;
+  padding: 7px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.spends-export-btn:hover { border-color: #6c5ce7; color: #fff; }
+
 /* Full campaign name always visible on one line, never truncated/hovered-for
    -- leadership wants the whole name readable at a glance. table-layout:auto
    (overriding the generic .pivot-table rule's "fixed", which would otherwise
@@ -1674,6 +1692,8 @@ tr.spends-creative-row .spends-td-creative {
 :root[data-theme="light"] .spends-group-toggle:hover { color: var(--text); }
 :root[data-theme="light"] .spends-group-arrow { color: var(--accent); }
 :root[data-theme="light"] .spends-group-meta { color: var(--text-2); }
+:root[data-theme="light"] .spends-export-btn { background: var(--surface); border-color: var(--border); color: var(--text); }
+:root[data-theme="light"] .spends-export-btn:hover { border-color: var(--accent); }
 :root[data-theme="light"] .spends-search-input { background: var(--surface); border-color: var(--border); color: var(--text); }
 :root[data-theme="light"] .spends-search-input::placeholder { color: var(--text-2); }
 :root[data-theme="light"] .spends-search-icon { color: var(--text-2); }

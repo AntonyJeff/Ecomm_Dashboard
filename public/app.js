@@ -2135,8 +2135,10 @@ function spendsClearSelection() {
   spendsSelectedCampaigns.clear();
 }
 
-function spendsRenderTable(skipRowAnim) {
-  if (!spendsLastData) return;
+// Shared by spendsRenderTable and spendsExportCsv so the exported rows are
+// always exactly the ones currently on screen (same region/channel/search/
+// sort), never a separately-recomputed list that could drift out of sync.
+function spendsGetVisibleCampaigns() {
   const channelData = spendsGetChannelData(spendsLastData, spendsActiveRegion, spendsActiveChannel);
   const allCampaigns = channelData.campaigns;
   const query = spendsSearchQuery.trim().toLowerCase();
@@ -2153,6 +2155,97 @@ function spendsRenderTable(skipRowAnim) {
     return 0;
   }) : searchFiltered;
   const isMsg = spendsIsMessaging();
+  const isWhatsapp = spendsActiveChannel === 'whatsapp';
+  const cols = isWhatsapp ? SPENDS_TABLE_COLUMNS.whatsapp : SPENDS_TABLE_COLUMNS[isMsg ? 'messaging' : 'paid'];
+  return { allCampaigns, campaigns, cols, isWhatsapp, isMsg, query };
+}
+
+// CSV field quoting (RFC 4180) -- wraps in quotes and escapes embedded quotes
+// only when the field actually needs it (contains a comma, quote or newline).
+function spendsCsvField(value) {
+  const str = value === null || value === undefined ? '' : String(value);
+  return /[",\r\n]/.test(str) ? '"' + str.replace(/"/g, '""') + '"' : str;
+}
+
+// Plain numeric value for a column, deliberately bypassing its display `fmt`
+// (which adds currency symbols, thousands commas, "%", etc.) -- those are
+// exactly what broke SUM() when this data was copy-pasted into a spreadsheet
+// as text, so the export/clipboard paths both write the bare number instead.
+function spendsRawCellValue(col, record) {
+  const v = record[col.key];
+  if (v === null || v === undefined) return '';
+  if (typeof v !== 'number') return v;
+  return Number.isInteger(v) ? String(v) : v.toFixed(2);
+}
+
+// Exports the campaigns currently visible in the table (respecting the
+// active region/channel/search/sort) to a CSV file -- or, if any campaign
+// checkboxes are checked, only those selected campaigns, matching the same
+// "selection narrows everything" behavior the KPI tiles/footer total already
+// follow (see hasSelection/effectiveCampaigns in spendsRenderTable above).
+function spendsExportCsv() {
+  if (!spendsLastData) return;
+  const { campaigns, cols } = spendsGetVisibleCampaigns();
+  const hasSelection = spendsSelectedCampaigns.size > 0;
+  const exportCampaigns = hasSelection ? campaigns.filter(c => spendsSelectedCampaigns.has(c.name)) : campaigns;
+  if (!exportCampaigns.length) return;
+
+  const header = ['Campaign Name', ...cols.map(c => c.label)];
+  const rows = exportCampaigns.map(c => [c.name, ...cols.map(col => spendsRawCellValue(col, c))]);
+  const csv = [header, ...rows].map(row => row.map(spendsCsvField).join(',')).join('\r\n');
+
+  const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const regionPart = spendsActiveRegion === 'All' ? 'AllRegions' : spendsActiveRegion;
+  link.href = url;
+  link.download = `spends-${spendsActiveChannel}-${regionPart}-${spendsStartDate}_to_${spendsEndDate}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById('spendsExportBtn').addEventListener('click', spendsExportCsv);
+
+// ---- Copy-to-spreadsheet fix: selecting cells in any data table (Leads
+// pivot tables, the Spends table) and pasting into Excel/Sheets previously
+// pasted the DISPLAYED text verbatim -- "15,420", "&#8377;1,234.56", "45.67%"
+// -- which spreadsheets treat as text, not numbers, so SUM()/AVERAGE() over
+// a pasted column silently came back 0/blank. This strips thousands commas,
+// currency symbols and "%" off anything that is otherwise a plain number, and
+// drops delta-badge/checkbox/expand-arrow decoration, so pasted cells land as
+// real numbers a formula can use -- matching the same bare-number values the
+// CSV export (above) already writes. ----
+function spendsCleanCopiedCellText(cell) {
+  const clone = cell.cloneNode(true);
+  clone.querySelectorAll('.kpi-delta, .spends-creative-arrow, input[type="checkbox"]').forEach(el => el.remove());
+  const text = clone.textContent.replace(/\s+/g, ' ').trim();
+  // Currency/percentage/plain-number cell: optional currency symbol, digits
+  // with optional thousands commas and a decimal, optional trailing "%".
+  const m = text.match(/^[₹$]?\s*(-?[0-9][0-9,]*(?:\.[0-9]+)?)\s*%?$/);
+  return m ? m[1].replace(/,/g, '') : text;
+}
+document.addEventListener('copy', (e) => {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+  const anchorEl = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+  if (!anchorEl || !anchorEl.closest('table.pivot-table')) return;
+
+  const container = document.createElement('div');
+  for (let i = 0; i < sel.rangeCount; i++) container.appendChild(sel.getRangeAt(i).cloneContents());
+  const rows = container.querySelectorAll('tr');
+  const plain = rows.length
+    ? Array.from(rows).map(row => Array.from(row.children).map(spendsCleanCopiedCellText).join('\t')).join('\r\n')
+    : spendsCleanCopiedCellText(container);
+  if (!plain) return;
+  e.clipboardData.setData('text/plain', plain);
+  e.preventDefault();
+});
+
+function spendsRenderTable(skipRowAnim) {
+  if (!spendsLastData) return;
+  const { allCampaigns, campaigns, cols, isWhatsapp, isMsg, query } = spendsGetVisibleCampaigns();
 
   // Totals (KPI tiles + footer row) reflect the checkbox selection when one
   // exists (scoped to whatever the search currently matches), else just the
@@ -2161,7 +2254,6 @@ function spendsRenderTable(skipRowAnim) {
   // of an active search.
   const hasSelection = spendsSelectedCampaigns.size > 0;
   const effectiveCampaigns = hasSelection ? campaigns.filter(c => spendsSelectedCampaigns.has(c.name)) : campaigns;
-  const isWhatsapp = spendsActiveChannel === 'whatsapp';
   let kpi = spendsComputeKpiForCampaigns(effectiveCampaigns, isMsg);
   if (isWhatsapp) kpi = spendsApplyWhatsappCurrency(kpi);
 
@@ -2176,8 +2268,6 @@ function spendsRenderTable(skipRowAnim) {
   if (isWhatsapp && prevKpi) prevKpi = spendsApplyWhatsappCurrency(prevKpi);
 
   spendsUpdateKpiTiles(kpi, prevKpi);
-
-  const cols = isWhatsapp ? SPENDS_TABLE_COLUMNS.whatsapp : SPENDS_TABLE_COLUMNS[isMsg ? 'messaging' : 'paid'];
 
   const sortArrow = (key) => spendsSortKey !== key ? '' : (spendsSortDir === 'asc' ? ' &#9650;' : ' &#9660;');
   document.getElementById('spendsTableHead').innerHTML = `
