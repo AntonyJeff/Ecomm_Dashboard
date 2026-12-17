@@ -1293,6 +1293,11 @@ function showSpends(show) {
     spendsActiveRegion = activeRegion;
     const spendsSel = document.getElementById('regionSelectSpends');
     if (spendsSel) spendsSel.value = spendsActiveRegion;
+    spendsStartDate = currentStartDate;
+    spendsEndDate = currentEndDate;
+    spendsHasExplicitSelection = hasExplicitSelection;
+    spendsCalendarViewDateLeft = monthStartUTC(spendsEndDate, -1);
+    spendsCalendarViewDateRight = monthStartUTC(spendsEndDate, 0);
     spendsRenderCalendar();
     spendsLoad();
   }
@@ -1457,11 +1462,14 @@ document.getElementById('spendsBox').addEventListener('click', () => showSpends(
 document.getElementById('spendsBackBtn').addEventListener('click', () => {
   activeRegion = spendsActiveRegion;
   document.getElementById('regionSelectLeads').value = activeRegion;
+  currentStartDate = spendsStartDate;
+  currentEndDate = spendsEndDate;
+  hasExplicitSelection = spendsHasExplicitSelection;
+  calendarViewDateLeft = monthStartUTC(currentEndDate, -1);
+  calendarViewDateRight = monthStartUTC(currentEndDate, 0);
+  renderCalendar();
   showSpends(false);
-  render();
-  renderOverview();
-  renderOverviewSpends();
-  renderTalWidget();
+  load();
 });
 
 document.getElementById('stageTabs').addEventListener('click', (e) => {
