@@ -58,6 +58,17 @@ body {
 }
 .topbar-title { display: flex; align-items: baseline; gap: 12px; }
 .topbar h1 { font-size: 20px; margin: 0; }
+.pod-select {
+  font-size: 20px; font-weight: 700; color: var(--fg);
+  background: transparent; border: none; cursor: pointer;
+  padding: 2px 20px 2px 0;
+  appearance: none; -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23888' stroke-width='2' fill='none'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 2px center;
+}
+.pod-select:focus { outline: 2px solid var(--accent, #2a78d6); outline-offset: 2px; border-radius: 4px; }
+.pod-select option { font-size: 14px; font-weight: 400; }
+.pod-select option:disabled { color: #999; }
 .muted { color: var(--muted); font-size: 13px; }
 
 .topbar-actions { display: flex; align-items: center; gap: 12px; }
@@ -1699,3 +1710,54 @@ tr.spends-creative-row .spends-td-creative {
 :root[data-theme="light"] .spends-search-icon { color: var(--text-2); }
 :root[data-theme="light"] .spends-search-clear { color: var(--text-2); }
 :root[data-theme="light"] .spends-search-clear:hover { color: var(--text); }
+
+/* User menu (auth) */
+.user-menu { position: relative; }
+.user-menu-btn {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.user-menu-btn:hover { color: var(--text); border-color: var(--accent); }
+.user-menu-btn::after { content: '\25BE'; font-size: 10px; }
+.user-menu-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 160px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.3);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+}
+.user-menu-dropdown a, .user-menu-dropdown button {
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 12px;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+  text-align: left;
+  border-radius: 6px;
+  text-decoration: none;
+  display: block;
+}
+.user-menu-dropdown a:hover, .user-menu-dropdown button:hover {
+  background: rgba(108, 92, 231, 0.12);
+  color: var(--text);
+}
+:root[data-theme="light"] .user-menu-dropdown { box-shadow: var(--card-shadow); }

@@ -12,6 +12,105 @@ const REGION_SHEETS = {
   MEA: { lead: 'mea_ecomm_lead', iql: 'mea_ecomm_iql', mql: 'mea_ecomm_mql', sql: 'mea_ecomm_sql' },
 };
 
+const BFSI_REGION_SHEETS = {
+  India: 'bfsi_india',
+  SEA: 'bfsi_sea',
+};
+
+// DIMI pod: Lead report already carries all 8 "Lead Status" values natively
+// (Lead_Qualification_Indicator__c), so -- unlike BFSI/Ecomm -- no separate
+// IQL/MQL stage-derived sub-queries are needed to build the Leads tab's
+// columns; SQL is a genuinely separate Opportunity+Product-level report,
+// synced into its own sheet (see daily_sync.py sync_dimi_sql_for_region).
+const DIMI_LEAD_REGION_SHEETS = {
+  India: 'dimi_india',
+  SEA: 'dimi_sea',
+  MEA: 'dimi_mea',
+};
+const DIMI_SQL_REGION_SHEETS = {
+  India: 'dimi_india_sql',
+  SEA: 'dimi_sea_sql',
+  MEA: 'dimi_mea_sql',
+};
+
+// Matches the report's own column order (confirmed live against the actual
+// Lead_Qualification_Indicator__c values returned for India's Leads report --
+// this happens to be alphabetical).
+const DIMI_STATUS_ORDER = [
+  'Demo Lead', 'Disqualified Lead', 'Engaged Lead', 'IQL', 'MQL',
+  'Non Demo Lead', 'Non MQL', 'SQL',
+];
+const DIMI_STATUS_RANK = new Map(DIMI_STATUS_ORDER.map((v, i) => [v, i]));
+
+const BFSI_STAGE_FILTER = {
+  iql: { field: 'Meeting_Booked__c', dateField: 'Meeting_Booked_Date__c' },
+  mql: { field: 'Meeting_Executed__c', dateField: 'Meeting_Executed_Date__c' },
+  sql: { field: 'IsConverted', dateField: 'SQL_Change_Date__c' },
+};
+
+function filterBfsiRows(allRows, stageKey) {
+  if (stageKey === 'lead' || allRows.length < 2) return allRows;
+  const cfg = BFSI_STAGE_FILTER[stageKey];
+  if (!cfg) return allRows;
+  const headers = allRows[0];
+  const colIdx = findCol(headers, cfg.field);
+  if (colIdx < 0) return [headers];
+  return [headers, ...allRows.slice(1).filter(row => {
+    const val = (row[colIdx] || '').toString().trim().toLowerCase();
+    return val === 'true';
+  })];
+}
+
+// DIMI's IQL/MQL tabs: a simple filtered subset of the same Lead sheet the
+// Leads tab already uses, matched on the raw Lead_Qualification_Indicator__c
+// value -- DIMI's report has no separate per-stage date field (no
+// Meeting_Booked_Date__c equivalent was given), so these reuse CreatedDate.
+function filterDimiRowsByStatus(allRows, statusValue) {
+  if (allRows.length < 2) return allRows;
+  const headers = allRows[0];
+  const colIdx = findCol(headers, 'Lead_Qualification_Indicator__c');
+  if (colIdx < 0) return [headers];
+  return [headers, ...allRows.slice(1).filter(row => (row[colIdx] || '').toString().trim() === statusValue)];
+}
+
+// BFSI's "MRR" column on the Leads tab -- same idea as Ecomm's injectMrrColumn/
+// computeSqlByRow (dollar value behind the existing Converted (SQL) leads),
+// but reads the MRR straight off each SQL (converted) lead's own row instead
+// of joining against a separate Opportunity sheet, since BFSI has no
+// dedicated SQL report of its own: daily_sync.py's sync_bfsi_for_region
+// already fetches each converted lead's linked Opportunity's MRR via
+// Lead.ConvertedOpportunityId and writes it onto the same row as
+// Product_Amount_MRR__c. Keyed by quarter(SQL_Change_Date__c) + LeadSource
+// bucket -- deliberately the SAME key convention computeStageCountByRow uses
+// for the "Converted (SQL)" column it sits beside, so a row's MRR cell lines
+// up with that row's own SQL count.
+function computeBfsiMrrByRow(sqlRows, dateFieldName, startTS, endTS) {
+  const byRow = new Map(); // `${quarter}||${subSource}` -> { mrr, cell }
+  if (sqlRows.length < 2) return byRow;
+
+  const h = sqlRows[0];
+  const cols = {
+    dateField: findCol(h, dateFieldName),
+    leadSource: findCol(h, 'LeadSource'),
+    mrr: findCol(h, 'Product_Amount_MRR__c'),
+  };
+
+  for (let i = 1; i < sqlRows.length; i++) {
+    const row = sqlRows[i];
+    const ts = parseDate(row[cols.dateField]);
+    if (!inRange(ts, startTS, endTS)) continue;
+
+    const subSource = mapLeadSourceToBucket(row[cols.leadSource]);
+    const quarter = fyQuarterLabel(ts);
+    const mrrVal = parseFloat(row[cols.mrr]) || 0;
+
+    const key = `${quarter}||${subSource}`;
+    if (!byRow.has(key)) byRow.set(key, { mrr: 0, cell: emptyCell() });
+    byRow.get(key).mrr += mrrVal;
+  }
+  return byRow;
+}
+
 // Same org domain daily_sync.py logs into (SF_LOGIN_URL there) -- a bare
 // "<base>/<15-or-18-char Id>" URL redirects to that record's detail page
 // regardless of Lightning vs Classic, including converted leads.
@@ -45,6 +144,22 @@ const METRICS_LEAD_STATUS = [
   { key: 'ndl', label: 'NDL', bold: false },
   { key: 'count', label: 'Leads', bold: true },
 ];
+
+// DIMI's Leads tab: rows by Lead Source (its report has no Sub Lead Source
+// grouping), columns are the raw Lead_Qualification_Indicator__c value
+// (not the standard Status field) -- preserved as its own 8-status taxonomy
+// per the project's "replicate, don't normalize" rule, rather than collapsed
+// into Ecomm/BFSI's 4-bucket Total/IQL/MQL/SQL/Disqualified shape.
+const DIMI_STAGE_CONFIG = {
+  label: 'Leads', rowField: 'LeadSource', rowFieldLabel: 'Lead Source',
+  chartMode: 'breakdown', dateField: 'CreatedDate', dateFieldLabel: 'Create Date',
+  outerField: 'quarter', metrics: METRICS_LEAD_STATUS,
+  statusField: 'Lead_Qualification_Indicator__c',
+  statusRank: DIMI_STATUS_RANK,
+  blankRowDimLabel: '-',
+  includeRecordDetail: true,
+  extraTotalColumn: { label: 'Total Leads' },
+};
 
 // Defaults, keyed by stage. Each region's ACTUAL report can (and does) differ
 // from these -- e.g. SEA's IQL groups by Owner Team where India's groups by
@@ -261,7 +376,7 @@ function buildStage(rows, startTS, endTS, stageCfg) {
     rowDim: findCol(h, stageCfg.rowField),
     leadSource: findCol(h, 'LeadSource'),
     ndl: findCol(h, 'NDL__c'),
-    status: findCol(h, 'Status'),
+    status: findCol(h, stageCfg.statusField || 'Status'),
     leadAge: findCol(h, 'Lead_age__c'),
     id: findCol(h, 'Id'),
     name: findCol(h, 'Name'),
@@ -385,10 +500,11 @@ function buildStage(rows, startTS, endTS, stageCfg) {
   // since this column already reuses rowTotal, so Total was dropped and this
   // column renamed instead) -- value stays 'Leads' for internal matching.
   const LEADS_COLUMN_LABEL_OVERRIDES = { Leads: 'Total Leads' };
+  const statusRank = stageCfg.statusRank || STATUS_RANK;
   const statusColumns = stageCfg.statusGroups
     ? stageCfg.statusGroups.order.map(value => ({ value, label: LEADS_COLUMN_LABEL_OVERRIDES[value] || value }))
     : [...statusesSeen]
-        .sort((a, b) => (STATUS_RANK.get(a) ?? 99) - (STATUS_RANK.get(b) ?? 99))
+        .sort((a, b) => (statusRank.get(a) ?? 99) - (statusRank.get(b) ?? 99))
         .map(value => ({ value, label: STATUS_LABEL.get(value) || value }));
 
   // Row hierarchy: Leads/IQL/SQL nest rowDim inside Quarter (Quarter is the
@@ -444,6 +560,18 @@ function buildStage(rows, startTS, endTS, stageCfg) {
       for (const row of pivotRows) row.cells[leadsColIdx] = row.rowTotal;
       columnTotals[leadsColIdx] = grandTotal;
     }
+  }
+
+  // DIMI's Leads tab (no statusGroups collapsing -- its 8 raw statuses stay
+  // as their own columns per the "replicate, don't normalize" rule) has no
+  // column anywhere that sums to the full row/grand total the way Ecomm/
+  // BFSI's "Total Leads" column does. Prepend a synthetic column backed by
+  // the same always-accumulated rowTotal/grandTotal cells, rather than
+  // collapsing or reordering the real status columns.
+  if (stageCfg.extraTotalColumn) {
+    statusColumns.unshift({ value: '__total__', label: stageCfg.extraTotalColumn.label || 'Total Leads' });
+    columnTotals.unshift(grandTotal);
+    for (const row of pivotRows) row.cells.unshift(row.rowTotal);
   }
 
   const pivot = {
@@ -1242,6 +1370,166 @@ function buildSqlStage(rows, startTS, endTS, regionCfg) {
   };
 }
 
+// -- DIMI SQL stage: OpportunityLineItem, report "Opportunities with
+// Products" -- same report TYPE as Ecomm's SQL, but a different row
+// hierarchy (Quarter -> Opportunity Source -> Opportunity Owner Team,
+// confirmed against the "DiMi SQLs - Quarterly Report" screenshot's columns:
+// Challengers/Hunter/KAM/Team X) and a smaller metric set (no Factors
+// Engagement Score/SDR Tracker/ARR in that report -- just MRR, Opportunity
+// Count, Record Count).
+const DIMI_SQL_METRIC_COLUMNS = [
+  { key: 'mrr', label: 'Sum of Product Amount(MRR)' },
+  { key: 'opportunityCount', label: 'Sum of Opportunity Count' },
+  { key: 'recordCount', label: 'Record Count' },
+];
+
+function emptyDimiSqlMetrics() {
+  return { mrr: 0, opportunityCount: 0, recordCount: 0 };
+}
+
+function sumDimiSqlLineItems(items) {
+  const m = emptyDimiSqlMetrics();
+  const seenOpp = new Set();
+  for (const item of items) {
+    m.recordCount += 1;
+    m.mrr += item.mrr;
+    seenOpp.add(item.oppId);
+  }
+  m.opportunityCount = seenOpp.size;
+  return m;
+}
+
+function emptyDimiSqlStageResult(regionCfg) {
+  return {
+    totalRecords: 0, chartMode: 'breakdown', dateAxisLabel: 'SQL Change Date',
+    chartInnerLabel: 'Opportunity Owner Team',
+    kpiKeys: regionCfg.kpiKeys, fixedDateRange: regionCfg.fixedDateRange || null, subSourceOrder: [], chart: [],
+    mrrTrend: [], mrrChart: [],
+    table: { columns: DIMI_SQL_METRIC_COLUMNS, rows: [], grandTotal: emptyDimiSqlMetrics() },
+  };
+}
+
+function buildDimiSqlStage(rows, startTS, endTS, regionCfg) {
+  if (rows.length < 2) return emptyDimiSqlStageResult(regionCfg);
+
+  const h = rows[0] || [];
+  const cols = {
+    date: findCol(h, 'SQL_Change_Date__c'),
+    oppId: findCol(h, 'OpportunityId'),
+    source: findCol(h, 'Opportunity_Source__c'),
+    subSource: findCol(h, 'Owner_Team__c'),
+    mrr: findCol(h, 'Product_Amount_MRR__c'),
+  };
+
+  const items = [];
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i];
+    const ts = parseDate(row[cols.date]);
+    if (!inRange(ts, startTS, endTS)) continue;
+    items.push({
+      quarter: fyQuarterLabel(ts),
+      source: (row[cols.source] || '').toString().trim() || '-',
+      subSource: (row[cols.subSource] || '').toString().trim() || '-',
+      oppId: row[cols.oppId],
+      mrr: parseFloat(row[cols.mrr]) || 0,
+    });
+  }
+
+  if (!items.length) return emptyDimiSqlStageResult(regionCfg);
+
+  const subSourceOrder = [...new Set(items.map(i => i.subSource))].sort((a, b) => a.localeCompare(b));
+  const barValue = (subItems) => regionCfg.chartMetric === 'mrr'
+    ? subItems.reduce((sum, i) => sum + i.mrr, 0)
+    : new Set(subItems.map(i => i.oppId)).size;
+
+  const byQuarter = new Map();
+  for (const item of items) {
+    if (!byQuarter.has(item.quarter)) byQuarter.set(item.quarter, []);
+    byQuarter.get(item.quarter).push(item);
+  }
+  const quarters = [...byQuarter.keys()].sort((a, b) => fyQuarterSort(a) - fyQuarterSort(b));
+
+  const chart = quarters.map(quarter => {
+    const quarterItems = byQuarter.get(quarter);
+    const bySub = new Map();
+    for (const item of quarterItems) {
+      if (!bySub.has(item.subSource)) bySub.set(item.subSource, []);
+      bySub.get(item.subSource).push(item);
+    }
+    return {
+      quarter,
+      bars: [...bySub.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([subSource, subItems]) => ({ subSource, count: barValue(subItems) })),
+    };
+  });
+
+  const tableRows = [];
+  for (const quarter of quarters) {
+    const quarterItems = byQuarter.get(quarter);
+    const bySource = new Map();
+    for (const item of quarterItems) {
+      if (!bySource.has(item.source)) bySource.set(item.source, []);
+      bySource.get(item.source).push(item);
+    }
+    const sources = [...bySource.keys()].sort((a, b) => (SQL_SOURCE_RANK.get(a) ?? 999) - (SQL_SOURCE_RANK.get(b) ?? 999));
+
+    const quarterRowsStart = tableRows.length;
+    for (const source of sources) {
+      const sourceItems = bySource.get(source);
+      const bySub = new Map();
+      for (const item of sourceItems) {
+        if (!bySub.has(item.subSource)) bySub.set(item.subSource, []);
+        bySub.get(item.subSource).push(item);
+      }
+      const subSources = [...bySub.keys()].sort((a, b) => a.localeCompare(b));
+
+      const sourceRowsStart = tableRows.length;
+      for (const subSource of subSources) {
+        tableRows.push({ type: 'data', quarter, source, subSource, metrics: sumDimiSqlLineItems(bySub.get(subSource)) });
+      }
+      tableRows.push({ type: 'sourceSubtotal', quarter, source, subSource: 'Subtotal', metrics: sumDimiSqlLineItems(sourceItems) });
+      const sourceRowSpan = tableRows.length - sourceRowsStart;
+      tableRows[sourceRowsStart].sourceRowSpan = sourceRowSpan;
+    }
+    tableRows.push({ type: 'quarterSubtotal', quarter, source: 'Subtotal', subSource: '', metrics: sumDimiSqlLineItems(quarterItems) });
+    const quarterRowSpan = tableRows.length - quarterRowsStart;
+    tableRows[quarterRowsStart].quarterRowSpan = quarterRowSpan;
+  }
+
+  const mrrTrend = quarters.map(quarter => ({ quarter, mrr: sumDimiSqlLineItems(byQuarter.get(quarter)).mrr }));
+  const mrrChart = quarters.map(quarter => {
+    const quarterItems = byQuarter.get(quarter);
+    const bySub = new Map();
+    for (const item of quarterItems) bySub.set(item.subSource, (bySub.get(item.subSource) || 0) + item.mrr);
+    const bars = [...bySub.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .filter(([, mrr]) => mrr > 0)
+      .map(([subSource, mrr]) => ({ subSource, count: mrr }));
+    return { quarter, bars };
+  });
+
+  return {
+    totalRecords: items.length,
+    chartMode: 'breakdown',
+    dateAxisLabel: 'SQL Change Date',
+    chartInnerLabel: 'Opportunity Owner Team',
+    kpiKeys: regionCfg.kpiKeys,
+    fixedDateRange: regionCfg.fixedDateRange || null,
+    subSourceOrder,
+    chart,
+    mrrTrend,
+    mrrChart,
+    table: { columns: DIMI_SQL_METRIC_COLUMNS, rows: tableRows, grandTotal: sumDimiSqlLineItems(items) },
+  };
+}
+
+const DIMI_SQL_REGION_CONFIG = {
+  India: { kpiKeys: ['recordCount', 'opportunityCount', 'mrr'], chartMetric: 'opportunityCount' },
+  SEA: { kpiKeys: ['recordCount', 'opportunityCount', 'mrr'], chartMetric: 'opportunityCount' },
+  MEA: { kpiKeys: ['recordCount', 'opportunityCount', 'mrr'], chartMetric: 'opportunityCount' },
+};
+
 export default async function handler(req, res) {
   try {
     const startDate = (req.query && req.query.startDate) || '2026-04-01';
@@ -1260,27 +1548,128 @@ export default async function handler(req, res) {
     const sheets = google.sheets({ version: 'v4', auth: client });
     const sheetId = process.env.CLG_SHEET_ID;
 
+    const pod = (req.query && req.query.pod) || 'ecomm';
+
     const STAGE_KEYS = ['lead', 'iql', 'mql', 'sql'];
+    const regionSheets = pod === 'bfsi' ? BFSI_REGION_SHEETS : REGION_SHEETS;
+
+    const meta = await sheets.spreadsheets.get({ spreadsheetId: sheetId, fields: 'sheets.properties.title' });
+    const existingTabs = new Set((meta.data.sheets || []).map(s => s.properties.title));
+
+    if (pod === 'bfsi') {
+      const bfsiTabNames = Object.values(BFSI_REGION_SHEETS);
+      const rangesToFetch = bfsiTabNames.filter(name => existingTabs.has(name));
+
+      const batch = rangesToFetch.length
+        ? await sheets.spreadsheets.values.batchGet({
+          spreadsheetId: sheetId,
+          ranges: rangesToFetch,
+          valueRenderOption: 'UNFORMATTED_VALUE',
+        })
+        : { data: { valueRanges: [] } };
+      const rowsByRange = new Map(rangesToFetch.map((name, i) => [name, batch.data.valueRanges[i].values || []]));
+      const getTabRows = (name) => rowsByRange.get(name) || [];
+
+      const result = {};
+      for (const [region, sheetName] of Object.entries(BFSI_REGION_SHEETS)) {
+        const allRows = getTabRows(sheetName);
+        result[region] = {};
+
+        for (const stageKey of STAGE_KEYS) {
+          if (stageKey === 'sql') {
+            const filteredRows = filterBfsiRows(allRows, 'sql');
+            const cfg = { ...getStageConfig(region, 'iql'), label: 'SQL', dateField: BFSI_STAGE_FILTER.sql.dateField, dateFieldLabel: 'SQL Change Date' };
+            const stageResult = buildStage(filteredRows, startTS, endTS, cfg);
+            result[region][stageKey] = { label: 'SQL', ...stageResult };
+          } else {
+            const cfg = getStageConfig(region, stageKey);
+            if (stageKey === 'lead') {
+              const stageResult = buildStage(allRows, startTS, endTS, cfg);
+
+              const iqlRows = filterBfsiRows(allRows, 'iql');
+              const iqlByRow = computeStageCountByRow(iqlRows, 'Meeting_Booked_Date__c', startTS, endTS);
+              const mqlRows = filterBfsiRows(allRows, 'mql');
+              const mqlByRow = computeStageCountByRow(mqlRows, 'Meeting_Executed_Date__c', startTS, endTS);
+              const sqlRows = filterBfsiRows(allRows, 'sql');
+              const sqlByRow = computeStageCountByRow(sqlRows, BFSI_STAGE_FILTER.sql.dateField, startTS, endTS);
+
+              const iqlByRowScoped = filterMapToQuarterRange(iqlByRow, startTS, endTS);
+              const mqlByRowScoped = filterMapToQuarterRange(mqlByRow, startTS, endTS);
+              const sqlByRowScoped = filterMapToQuarterRange(sqlByRow, startTS, endTS);
+
+              mergeExtraBuckets(stageResult, [iqlByRowScoped, mqlByRowScoped, sqlByRowScoped], startTS, endTS);
+              injectStageCountColumn(stageResult.pivot, 'Meeting booked (IQL)', iqlByRowScoped);
+              injectStageCountColumn(stageResult.pivot, 'Meeting Executed (MQL)', mqlByRowScoped);
+              injectStageCountColumn(stageResult.pivot, 'Converted (SQL)', sqlByRowScoped);
+
+              const mrrByRow = computeBfsiMrrByRow(sqlRows, BFSI_STAGE_FILTER.sql.dateField, startTS, endTS);
+              injectMrrColumn(stageResult.pivot, mrrByRow);
+
+              result[region][stageKey] = { label: cfg.label, ...stageResult };
+            } else {
+              const filteredRows = filterBfsiRows(allRows, stageKey);
+              const dateCfg = BFSI_STAGE_FILTER[stageKey];
+              const overrideCfg = { ...cfg, dateField: dateCfg.dateField };
+              const stageResult = buildStage(filteredRows, startTS, endTS, overrideCfg);
+              const subChart = computeSubSourceTrendChart(filteredRows, dateCfg.dateField, startTS, endTS);
+              stageResult.chart = subChart.chart;
+              stageResult.subSourceOrder = subChart.subSourceOrder;
+              stageResult.chartMode = 'breakdown';
+              stageResult.chartInnerLabel = 'Sub Lead Source';
+              result[region][stageKey] = { label: cfg.label, ...stageResult };
+            }
+          }
+        }
+      }
+
+      return res.status(200).json({ startDate, endDate, pod, regions: result, sfRecordBaseUrl: SF_RECORD_BASE_URL, lastUpdated: new Date().toISOString() });
+    }
+
+    if (pod === 'dimi') {
+      const dimiLeadTabs = Object.values(DIMI_LEAD_REGION_SHEETS);
+      const dimiSqlTabs = Object.values(DIMI_SQL_REGION_SHEETS);
+      const rangesToFetch = [...dimiLeadTabs, ...dimiSqlTabs].filter(name => existingTabs.has(name));
+
+      const batch = rangesToFetch.length
+        ? await sheets.spreadsheets.values.batchGet({
+          spreadsheetId: sheetId,
+          ranges: rangesToFetch,
+          valueRenderOption: 'UNFORMATTED_VALUE',
+        })
+        : { data: { valueRanges: [] } };
+      const rowsByRange = new Map(rangesToFetch.map((name, i) => [name, batch.data.valueRanges[i].values || []]));
+      const getTabRows = (name) => rowsByRange.get(name) || [];
+
+      const result = {};
+      for (const region of Object.keys(DIMI_LEAD_REGION_SHEETS)) {
+        const leadRows = getTabRows(DIMI_LEAD_REGION_SHEETS[region]);
+        const sqlRows = getTabRows(DIMI_SQL_REGION_SHEETS[region]);
+        result[region] = {};
+
+        const leadStageResult = buildStage(leadRows, startTS, endTS, DIMI_STAGE_CONFIG);
+        result[region].lead = { label: 'Leads', ...leadStageResult };
+
+        for (const [stageKey, statusValue, label] of [['iql', 'IQL', 'IQL'], ['mql', 'MQL', 'MQL']]) {
+          const filtered = filterDimiRowsByStatus(leadRows, statusValue);
+          const stageResult = buildStage(filtered, startTS, endTS, { ...DIMI_STAGE_CONFIG, label });
+          result[region][stageKey] = { label, ...stageResult };
+        }
+
+        const sqlRegionCfg = DIMI_SQL_REGION_CONFIG[region] || DIMI_SQL_REGION_CONFIG.India;
+        const sqlStage = buildDimiSqlStage(sqlRows, startTS, endTS, sqlRegionCfg);
+        result[region].sql = { label: 'SQL', ...sqlStage };
+      }
+
+      return res.status(200).json({ startDate, endDate, pod, regions: result, sfRecordBaseUrl: SF_RECORD_BASE_URL, lastUpdated: new Date().toISOString() });
+    }
+
+    // --- Ecomm (default) path ---
     const jobs = [];
     for (const [region, stageSheets] of Object.entries(REGION_SHEETS)) {
       for (const stageKey of STAGE_KEYS) {
         jobs.push({ region, stageKey, sheetName: stageSheets[stageKey] });
       }
     }
-
-    // Fetching each tab with its own values.get() call (26 requests: Accounts
-    // + 5 regions x 4 stages) is what was making "Refreshing..." take forever
-    // -- every one of those is a separate round trip to the Sheets API, and
-    // they queue up against Google's per-user rate limit when the Leads-tab
-    // comparison feature doubles it to ~52 in-flight requests. batchGet folds
-    // them into a single HTTP call. batchGet 400s the ENTIRE request if any
-    // range names a tab that doesn't exist, though -- and IQL/MQL/SQL tabs for
-    // most regions genuinely don't exist yet (see REGION_SHEETS comment) -- so
-    // spreadsheets.get first for the real tab list, then only ask batchGet for
-    // tabs that are actually there; anything missing resolves to [] exactly
-    // like the old per-tab try/catch did.
-    const meta = await sheets.spreadsheets.get({ spreadsheetId: sheetId, fields: 'sheets.properties.title' });
-    const existingTabs = new Set((meta.data.sheets || []).map(s => s.properties.title));
 
     const allTabNames = [ACCOUNTS_TAB_NAME, ...jobs.map(j => j.sheetName)];
     const rangesToFetch = allTabNames.filter(name => existingTabs.has(name));
@@ -1298,9 +1687,6 @@ export default async function handler(req, res) {
     const accountsRows = getTabRows(ACCOUNTS_TAB_NAME);
     const tabData = jobs.map(j => getTabRows(j.sheetName));
 
-    // Built once, globally -- see buildTalVerdictMap for why this ignores the
-    // requested [startTS, endTS] window entirely (the verdict comes from each
-    // company's true first touch, not from whatever's currently on screen).
     const leadRowsByRegion = Object.keys(REGION_SHEETS).map(region => {
       const idx = jobs.findIndex(j => j.region === region && j.stageKey === 'lead');
       return tabData[idx];
@@ -1330,9 +1716,6 @@ export default async function handler(req, res) {
             const mqlIdx = jobs.findIndex(j => j.region === job.region && j.stageKey === 'mql');
             const mqlByRow = computeStageCountByRow(tabData[mqlIdx], 'Meeting_Executed_Date__c', startTS, endTS);
 
-            // SQL's own date window can be a fixed prior-FY range (SEA/EU),
-            // not the general dashboard range -- match whatever that region's
-            // own SQL tab uses, or these would silently show 0 outside it.
             const sqlIdx = jobs.findIndex(j => j.region === job.region && j.stageKey === 'sql');
             const sqlRegionCfg = SQL_REGION_CONFIG[job.region] || SQL_REGION_CONFIG.India;
             const [sqlStartTS, sqlEndTS] = sqlRegionCfg.fixedDateRange
@@ -1340,20 +1723,11 @@ export default async function handler(req, res) {
               : [startTS, endTS];
             const sqlByRowRaw = computeSqlByRow(tabData[sqlIdx], sqlStartTS, sqlEndTS);
 
-            // The bucket's quarter comes from the ORIGINATING LEAD's own
-            // CreatedDate, which can fall outside the general dashboard
-            // window even when the stage's own date field (Meeting Booked/
-            // Executed/SQL Change Date) is in range -- e.g. a lead created in
-            // FY2025 with a meeting booked in the currently-selected FY2026
-            // window. Dropped here so out-of-range quarters vanish from both
-            // the rows AND the grand totals, not just the rows.
             const iqlByRowScoped = filterMapToQuarterRange(iqlByRow, startTS, endTS);
             const mqlByRowScoped = filterMapToQuarterRange(mqlByRow, startTS, endTS);
             const sqlByRow = filterMapToQuarterRange(sqlByRowRaw, startTS, endTS);
             const sqlCountByRow = new Map([...sqlByRow].map(([key, entry]) => [key, entry.cell]));
 
-            // Add rows for any bucket that has IQL/MQL/SQL data but no Leads-
-            // sheet rows at all, BEFORE populating the columns below.
             mergeExtraBuckets(stageResult, [iqlByRowScoped, mqlByRowScoped, sqlCountByRow], startTS, endTS);
 
             injectStageCountColumn(stageResult.pivot, 'Meeting booked (IQL)', iqlByRowScoped);
@@ -1365,10 +1739,6 @@ export default async function handler(req, res) {
           } else if (job.stageKey === 'iql' || job.stageKey === 'mql') {
             const dateField = job.stageKey === 'iql' ? 'Meeting_Booked_Date__c' : 'Meeting_Executed_Date__c';
             stageResult.tal = computeTalBreakdown(tabData[i], startTS, endTS, talVerdictMap, dateField);
-            // Trends tab: same Sub Lead Source differentiation as the Leads
-            // chart, in place of the "simple" single bar per quarter -- the
-            // pivot table above (grouped by Lead Source / Owner Team) is left
-            // untouched, only the chart's own data/mode is overridden.
             const subChart = computeSubSourceTrendChart(tabData[i], dateField, startTS, endTS);
             stageResult.chart = subChart.chart;
             stageResult.subSourceOrder = subChart.subSourceOrder;
@@ -1386,7 +1756,7 @@ export default async function handler(req, res) {
       result[region].talAccountRecords = talAccounts.records;
     }
 
-    res.status(200).json({ startDate, endDate, regions: result, sfRecordBaseUrl: SF_RECORD_BASE_URL, lastUpdated: new Date().toISOString() });
+    res.status(200).json({ startDate, endDate, pod, regions: result, sfRecordBaseUrl: SF_RECORD_BASE_URL, lastUpdated: new Date().toISOString() });
   } catch (err) {
     console.error('[clg-regions]', err);
     res.status(500).json({ error: err.message });

@@ -29,17 +29,28 @@ function animateNumberText(el, toValue, formatFn = fmtInt) {
 // matches the dataviz reference palette, validated for CVD-safe adjacent pairs.
 const PALETTE = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#4a3aa7', '#e34948'];
 
-const REGIONS = [
+const ALL_REGIONS = [
   { key: 'India', color: PALETTE[0] },
   { key: 'SEA', color: PALETTE[1] },
   { key: 'EU', color: PALETTE[2] },
   { key: 'LATAM', color: PALETTE[3] },
   { key: 'MEA', color: PALETTE[4] },
 ];
+const BFSI_REGIONS = [
+  { key: 'India', color: PALETTE[0] },
+  { key: 'SEA', color: PALETTE[1] },
+];
+const DIMI_REGIONS = [
+  { key: 'India', color: PALETTE[0] },
+  { key: 'SEA', color: PALETTE[1] },
+  { key: 'MEA', color: PALETTE[4] },
+];
 
-// Spends is a separate ad-spend data source (api/clg-spends.js) from the
-// Leads/Trends Salesforce sync above -- all 4 channels (LinkedIn, Meta Ads,
-// Email, WhatsApp) now have MEA campaigns, same as every other region.
+// TEMP: defaulting to BFSI while we're actively verifying that pod's data --
+// revert to 'ecomm' once BFSI testing is done.
+let activePod = 'bfsi';
+let REGIONS = BFSI_REGIONS;
+
 const MESSAGING_CHANNELS = new Set(['email', 'whatsapp']);
 function spendsIsMessaging() {
   return MESSAGING_CHANNELS.has(spendsActiveChannel);
@@ -78,7 +89,7 @@ const METRIC_FMT = { leadAge: fmtDec, ndl: fmtInt, count: fmtInt };
 // Theme toggle -- light (default) / dark. Persisted per-browser via
 // localStorage; falls back to light on first visit. There is no visible
 // toggle control -- clicking the "Live" badge in the topbar switches themes.
-const THEME_STORAGE_KEY = 'clg-dashboard-theme';
+const THEME_STORAGE_KEY = 'abm-dashboard-theme';
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
 }
@@ -317,7 +328,13 @@ function renderRegion(region, stage, data, prevPivot = null) {
   // instead of one shared dataset. "Leads" is live now (full record count per
   // bucket, not just Status-mapped-to-Leads); everything else still shows 0
   // until its turn, while the click-to-see-leads records stay wired up.
-  const revealColumns = stage === 'lead'
+  // DIMI keeps its own 8-status column set as-is (per the project's
+  // "replicate, don't normalize" rule) -- this WIP gate only applies to
+  // Ecomm/BFSI's shared Leads-tab column names, so DIMI must skip it
+  // entirely rather than have every column but "Disqualified Lead" (the
+  // one label that happens to collide with the Ecomm/BFSI set) force-
+  // zeroed for display.
+  const revealColumns = stage === 'lead' && activePod !== 'dimi'
     ? new Set(['Total Leads', 'Meeting booked (IQL)', 'Meeting Executed (MQL)', 'Converted (SQL)', 'MRR', 'Disqualified Lead'])
     : null;
   node.querySelector('.pivot-table thead').innerHTML = renderPivotHead(data.pivot.statusColumns, data.pivot.outerLabel, data.pivot.innerLabel);
@@ -1003,7 +1020,7 @@ async function leadsFetchPrevIfNeeded() {
   const prevEnd = addDaysToDateStr(currentStartDate, -1);
   const prevStart = addDaysToDateStr(prevEnd, -(leadsComparePeriod.days - 1));
   try {
-    const res = await fetch(`/api/clg-regions?startDate=${prevStart}&endDate=${prevEnd}`);
+    const res = await fetch(`/api/clg-regions?startDate=${prevStart}&endDate=${prevEnd}&pod=${activePod}`);
     const data = await res.json();
     leadsPrevData = res.ok ? data : null;
   } catch (err) {
@@ -1156,7 +1173,7 @@ async function applyLeadsCustomCompareRange(start, end) {
   const status = document.getElementById('status');
   status.textContent = 'Loading comparison...';
   try {
-    const res = await fetch(`/api/clg-regions?startDate=${start}&endDate=${end}`);
+    const res = await fetch(`/api/clg-regions?startDate=${start}&endDate=${end}&pod=${activePod}`);
     const data = await res.json();
     leadsPrevData = res.ok ? data : null;
   } catch (err) {
@@ -1330,8 +1347,8 @@ async function load() {
     // primary range's response, so it runs alongside it instead of after --
     // halving wall-clock time when a Leads comparison is active.
     const [res, spendsRes] = await Promise.all([
-      fetch(`/api/clg-regions?startDate=${currentStartDate}&endDate=${currentEndDate}`),
-      fetch(`/api/clg-spends?startDate=${currentStartDate}&endDate=${currentEndDate}`),
+      fetch(`/api/clg-regions?startDate=${currentStartDate}&endDate=${currentEndDate}&pod=${activePod}`),
+      fetch(`/api/clg-spends?startDate=${currentStartDate}&endDate=${currentEndDate}&pod=${activePod}`),
       leadsFetchPrevIfNeeded(),
     ]);
     const data = await res.json();
@@ -1723,7 +1740,7 @@ async function spendsFetchPrevIfNeeded() {
   const prevEnd = addDaysToDateStr(spendsStartDate, -1);
   const prevStart = addDaysToDateStr(prevEnd, -(spendsComparePeriod.days - 1));
   try {
-    const res = await fetch(`/api/clg-spends?startDate=${prevStart}&endDate=${prevEnd}`);
+    const res = await fetch(`/api/clg-spends?startDate=${prevStart}&endDate=${prevEnd}&pod=${activePod}`);
     const data = await res.json();
     spendsPrevData = res.ok ? data : null;
   } catch (err) {
@@ -2500,7 +2517,7 @@ async function spendsLoad() {
   setRefreshing(true, refreshTargets);
   spendsUpdateCompareToggle();
   try {
-    const res = await fetch(`/api/clg-spends?startDate=${spendsStartDate}&endDate=${spendsEndDate}`);
+    const res = await fetch(`/api/clg-spends?startDate=${spendsStartDate}&endDate=${spendsEndDate}&pod=${activePod}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Request failed');
 
@@ -2734,7 +2751,7 @@ async function applyCustomCompareRange(start, end) {
   const status = document.getElementById('spendsStatus');
   status.textContent = 'Loading comparison...';
   try {
-    const res = await fetch(`/api/clg-spends?startDate=${start}&endDate=${end}`);
+    const res = await fetch(`/api/clg-spends?startDate=${start}&endDate=${end}&pod=${activePod}`);
     const data = await res.json();
     spendsPrevData = res.ok ? data : null;
   } catch (err) {
@@ -2907,7 +2924,69 @@ document.getElementById('spendsQuickRangeRow').addEventListener('click', (e) => 
   else spendsApplyQuickRange(parseInt(btn.dataset.days, 10));
 });
 
-populateRegionSelectLeads();
-spendsPopulateRegionSelect();
-renderCalendar();
-load();
+document.getElementById('podSelect').addEventListener('change', (e) => {
+  activePod = e.target.value;
+  REGIONS = activePod === 'bfsi' ? BFSI_REGIONS : activePod === 'dimi' ? DIMI_REGIONS : ALL_REGIONS;
+  activeRegion = 'All';
+  activeStage = 'lead';
+  spendsActiveRegion = 'All';
+  lastData = null;
+  overviewSpendsData = null;
+  leadsPrevData = null;
+  spendsPrevData = null;
+  spendsLastData = null;
+  populateRegionSelectLeads();
+  spendsPopulateRegionSelect();
+  if (viewingSpends) showSpends(false);
+  document.title = e.target.options[e.target.selectedIndex].text;
+  load();
+});
+
+(async function initWithAuth() {
+  try {
+    const authRes = await fetch('/api/auth/me');
+    if (!authRes.ok) { window.location.href = '/login.html'; return; }
+    const { user } = await authRes.json();
+    window.__user = user;
+
+    const podSelect = document.getElementById('podSelect');
+    const allowedPods = new Set(user.role === 'super_admin' ? ['ecomm', 'bfsi', 'dimi'] : user.pods);
+    [...podSelect.options].forEach(opt => {
+      if (!allowedPods.has(opt.value)) opt.remove();
+    });
+    if (!allowedPods.has(activePod) && podSelect.options.length) {
+      activePod = podSelect.options[0].value;
+      podSelect.value = activePod;
+      REGIONS = activePod === 'bfsi' ? BFSI_REGIONS : activePod === 'dimi' ? DIMI_REGIONS : ALL_REGIONS;
+    }
+
+    const userMenu = document.getElementById('userMenu');
+    const userMenuBtn = document.getElementById('userMenuBtn');
+    const userMenuDropdown = document.getElementById('userMenuDropdown');
+    if (userMenu) {
+      userMenu.style.display = '';
+      userMenuBtn.textContent = user.name;
+      if (user.role === 'super_admin') {
+        document.getElementById('adminLink').style.display = '';
+      }
+      userMenuBtn.addEventListener('click', () => {
+        userMenuDropdown.classList.toggle('hidden');
+      });
+      document.addEventListener('click', (e) => {
+        if (!userMenu.contains(e.target)) userMenuDropdown.classList.add('hidden');
+      });
+      document.getElementById('logoutBtn').addEventListener('click', async () => {
+        await fetch('/api/auth/logout', { method: 'POST' });
+        window.location.href = '/login.html';
+      });
+    }
+  } catch {
+    window.location.href = '/login.html';
+    return;
+  }
+
+  populateRegionSelectLeads();
+  spendsPopulateRegionSelect();
+  renderCalendar();
+  load();
+})();

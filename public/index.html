@@ -3,13 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ecomm Dashboard</title>
+<title>ABM Dashboard</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-title">
-      <h1>Ecomm Dashboard</h1>
+      <select class="pod-select" id="podSelect" aria-label="Pod selector">
+        <option value="ecomm">Ecomm Dashboard</option>
+        <option value="bfsi" selected>BFSI Dashboard</option>
+        <option value="dimi">DIMI Dashboard</option>
+      </select>
       <span id="lastUpdated" class="muted"></span>
       <span id="loadingIndicator" class="loading-pill hidden"><span class="loading-spinner"></span>Refreshing&hellip;</span>
     </div>
@@ -243,6 +247,13 @@
     </div>
 
     <div class="topbar-actions">
+      <div class="user-menu" id="userMenu" style="display:none;">
+        <button class="user-menu-btn" id="userMenuBtn"></button>
+        <div class="user-menu-dropdown hidden" id="userMenuDropdown">
+          <a href="/admin.html" id="adminLink" style="display:none;">Admin Panel</a>
+          <button id="logoutBtn">Sign Out</button>
+        </div>
+      </div>
       <span class="live-badge" id="themeToggle"><span class="live-dot" id="themeToggleIcon"></span>Live</span>
     </div>
   </header>

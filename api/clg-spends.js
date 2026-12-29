@@ -121,6 +121,34 @@ function classifyMessagingRegion(name) {
 function isEcommCampaign(name) {
   return /ecomm|e-commerce/i.test(name);
 }
+function isBfsiCampaign(name) {
+  return /bfsi/i.test(name);
+}
+
+const BFSI_LINKEDIN_GROUP_TO_REGION = {
+  'abm_india_telco_bfsi': 'India',
+  'india bfsi abm': 'India',
+  'india abm ecomm campaigns': 'India',
+  'abm_sea_telco_bfsi': 'SEA',
+  'sea bfsi/telco group': 'SEA',
+};
+const BFSI_FACEBOOK_KEYWORD_TO_REGION = [
+  ['IN_BFSI', 'India'], ['IN_bfsi', 'India'],
+  ['SEA_BFSI', 'SEA'], ['SEA_bfsi', 'SEA'],
+];
+const BFSI_REGION_LEAD_SHEETS = { India: 'bfsi_india', SEA: 'bfsi_sea' };
+
+// DIMI (per the user: "the naming convention is DIMI itself... the region is
+// hidden in the name itself") -- unlike BFSI/Ecomm, there's no per-channel
+// Campaign Group Name map or per-region keyword list to maintain here. Any
+// campaign name containing "DIMI" (any channel) is included, and its region
+// is read directly out of the name via classifyMessagingRegion's existing
+// leftmost-token parser (already shared by Email/Whatsapp above) -- reused
+// here for LinkedIn/Facebook too instead of their group-name/keyword maps.
+function isDimiCampaign(name) {
+  return /dimi/i.test(name);
+}
+const DIMI_REGION_LEAD_SHEETS = { India: 'dimi_india', SEA: 'dimi_sea', MEA: 'dimi_mea' };
 
 const findCol = (headers, name) => headers.findIndex(h => (h || '').toString().trim().toLowerCase() === name.toLowerCase());
 
@@ -374,7 +402,7 @@ function deriveMessagingRates(totals, spendApplicable) {
 // rateUsdByRegion (WHATSAPP_RATE_USD_PER_MESSAGE, or undefined for Email) maps
 // region -> USD cost per message; a region missing from it (EU) gets
 // spendApplicable: false for every campaign in that region.
-function buildMessagingChannelData(rows, startTS, endTS, rateUsdByRegion) {
+function buildMessagingChannelData(rows, startTS, endTS, rateUsdByRegion, campaignFilter = isEcommCampaign) {
   const byRegion = {};
   for (const region of ['India', 'SEA', 'EU', 'LATAM', 'MEA']) {
     byRegion[region] = {
@@ -409,7 +437,7 @@ function buildMessagingChannelData(rows, startTS, endTS, rateUsdByRegion) {
     if (!inRange(ts, startTS, endTS)) continue;
 
     const campaignName = (row[cols.campaignName] || '').toString().trim();
-    if (!isEcommCampaign(campaignName)) continue;
+    if (!campaignFilter(campaignName)) continue;
     const region = classifyMessagingRegion(campaignName);
     if (!region) continue;
 
@@ -535,6 +563,13 @@ export default async function handler(req, res) {
     const endDate = (req.query && req.query.endDate) || new Date().toISOString().slice(0, 10);
     const startTS = dayTS(startDate);
     const endTS = dayTS(endDate);
+    const pod = (req.query && req.query.pod) || 'ecomm';
+
+    const isCampaignForPod = pod === 'bfsi' ? isBfsiCampaign : pod === 'dimi' ? isDimiCampaign : isEcommCampaign;
+    const linkedinGroupMap = pod === 'bfsi' ? BFSI_LINKEDIN_GROUP_TO_REGION : LINKEDIN_GROUP_TO_REGION;
+    const facebookKeywordMap = pod === 'bfsi' ? BFSI_FACEBOOK_KEYWORD_TO_REGION : FACEBOOK_KEYWORD_TO_REGION;
+    const regionLeadSheets = pod === 'bfsi' ? BFSI_REGION_LEAD_SHEETS : pod === 'dimi' ? DIMI_REGION_LEAD_SHEETS : REGION_LEAD_SHEETS;
+    const podRegions = pod === 'bfsi' ? ['India', 'SEA'] : pod === 'dimi' ? ['India', 'SEA', 'MEA'] : ['India', 'SEA', 'EU', 'LATAM', 'MEA'];
 
     const auth = new google.auth.GoogleAuth({
       credentials: {
@@ -547,14 +582,10 @@ export default async function handler(req, res) {
     const sheets = google.sheets({ version: 'v4', auth: client });
     const sheetId = process.env.CLG_SHEET_ID;
 
-    // See api/clg-regions.js for why this is one batchGet instead of one
-    // values.get() per tab -- same fix, same reasoning (this handler runs
-    // alongside that one on every load, so its own N separate round trips were
-    // doubling the total wait).
     const sheetMeta = await sheets.spreadsheets.get({ spreadsheetId: sheetId, fields: 'sheets.properties.title' });
     const existingTabs = new Set((sheetMeta.data.sheets || []).map(s => s.properties.title));
 
-    const allTabNames = ['Linkedin', 'Facebook', 'Email', 'Whatsapp', ...Object.values(REGION_LEAD_SHEETS)];
+    const allTabNames = ['Linkedin', 'Facebook', 'Email', 'Whatsapp', ...Object.values(regionLeadSheets)];
     const rangesToFetch = allTabNames.filter(name => existingTabs.has(name));
 
     const batch = rangesToFetch.length
@@ -568,46 +599,45 @@ export default async function handler(req, res) {
     const getTabRows = (name) => rowsByRange.get(name) || [];
 
     const [linkedinRows, facebookRows, emailRows, whatsappRows] = ['Linkedin', 'Facebook', 'Email', 'Whatsapp'].map(getTabRows);
-    const leadRowsByRegion = Object.values(REGION_LEAD_SHEETS).map(getTabRows);
+    const leadRowsByRegion = Object.values(regionLeadSheets).map(getTabRows);
 
     const leadsByRegion = {};
-    Object.keys(REGION_LEAD_SHEETS).forEach((region, i) => {
+    Object.keys(regionLeadSheets).forEach((region, i) => {
       leadsByRegion[region] = buildLeadsBySource(leadRowsByRegion[i], startTS, endTS);
     });
 
     const linkedinByRegion = buildChannelData(linkedinRows, startTS, endTS, (row, h) => {
-      const groupCol = findCol(h, 'Campaign group name');
-      const group = (row[groupCol] || '').toString().trim().toLowerCase();
-      const region = LINKEDIN_GROUP_TO_REGION[group];
-      if (!region) return null;
-      // Belonging to an "* ABM Ecomm Campaigns" group is NOT enough on its own --
-      // confirmed live that these groups also hold plenty of non-Ecomm campaigns
-      // (e.g. MEA's group is 31 campaigns total, only 4 actually named Ecomm/
-      // e-commerce; EU/India/LATAM each have a handful too). The team only wants
-      // ones whose own Campaign Name says Ecomm/e-commerce, same requirement
-      // Facebook/Email/WhatsApp already enforce via isEcommCampaign -- everything
-      // else in the group (a product update video, a case study, etc.) is excluded
-      // even though it's sitting in the same ad group.
       const nameCol = findCol(h, 'Campaign name');
       const name = (row[nameCol] || '').toString();
-      return isEcommCampaign(name) ? region : null;
+      // DIMI has no Campaign Group Name grouping to rely on (per the user,
+      // "DIMI" in the name is the whole signal) -- region comes straight out
+      // of the Campaign Name's own leading token instead of a group map.
+      if (pod === 'dimi') {
+        if (!isCampaignForPod(name)) return null;
+        return classifyMessagingRegion(name);
+      }
+      const groupCol = findCol(h, 'Campaign group name');
+      const group = (row[groupCol] || '').toString().trim().toLowerCase();
+      const region = linkedinGroupMap[group];
+      if (!region) return null;
+      return isCampaignForPod(name) ? region : null;
     }, (row, h) => {
-      // Of LinkedIn's three creative URL columns (Destination/Thumbnail/Post), only
-      // Post URL -- the actual LinkedIn post -- is what the team wants to click
-      // through to and review.
       return (row[findCol(h, 'Creative Post URL')] || '').toString().trim();
     });
 
     const facebookByRegion = buildChannelData(facebookRows, startTS, endTS, (row, h) => {
       const nameCol = findCol(h, 'Campaign name');
-      const name = (row[nameCol] || '').toString().toLowerCase();
-      for (const [keyword, region] of FACEBOOK_KEYWORD_TO_REGION) {
-        if (name.includes(keyword.toLowerCase())) return region;
+      const name = (row[nameCol] || '').toString();
+      if (pod === 'dimi') {
+        if (!isCampaignForPod(name)) return null;
+        return classifyMessagingRegion(name);
+      }
+      const nameLower = name.toLowerCase();
+      for (const [keyword, region] of facebookKeywordMap) {
+        if (nameLower.includes(keyword.toLowerCase())) return region;
       }
       return null;
     }, (row, h) => {
-      // Video takes priority over image when a creative has both (given directly by
-      // the user); Thumbnail/Destination URL are the two columns NOT wanted here.
       const video = (row[findCol(h, 'Video URL')] || '').toString().trim();
       if (video) return video;
       return (row[findCol(h, 'Image url')] || '').toString().trim();
@@ -616,21 +646,17 @@ export default async function handler(req, res) {
     const linkedin = toChannelResult(linkedinByRegion, leadsByRegion);
     const meta = toChannelResult(facebookByRegion, leadsByRegion);
 
-    const emailByRegion = buildMessagingChannelData(emailRows, startTS, endTS);
-    const whatsappByRegion = buildMessagingChannelData(whatsappRows, startTS, endTS, WHATSAPP_RATE_USD_PER_MESSAGE);
+    const emailByRegion = buildMessagingChannelData(emailRows, startTS, endTS, null, isCampaignForPod);
+    const whatsappByRegion = buildMessagingChannelData(whatsappRows, startTS, endTS, WHATSAPP_RATE_USD_PER_MESSAGE, isCampaignForPod);
     const email = toMessagingChannelResult(emailByRegion, leadsByRegion, 'email');
     const whatsapp = toMessagingChannelResult(whatsappByRegion, leadsByRegion, 'whatsapp');
     const usdToInrRate = await getUsdToInrRate();
 
-    // Email/Whatsapp are never queried for a region outside the 5 known ones, and any
-    // channel could in principle come back with a region genuinely missing from its
-    // sheet (no campaigns at all for it yet) -- fall back to a clean zero-value shape
-    // rather than leaving a hole in the response either way.
     const emptyPaidChannel = { kpi: deriveRates(emptyTotals()), campaigns: [] };
     const emptyMessagingChannel = { kpi: { ...deriveMessagingRates(emptyMessagingTotals(), false), cplUsd: null, leadCount: 0 }, campaigns: [] };
 
     const regions = {};
-    for (const region of ['India', 'SEA', 'EU', 'LATAM', 'MEA']) {
+    for (const region of podRegions) {
       regions[region] = {
         linkedin: linkedin[region] || emptyPaidChannel,
         meta: meta[region] || emptyPaidChannel,
@@ -639,7 +665,7 @@ export default async function handler(req, res) {
       };
     }
 
-    res.status(200).json({ startDate, endDate, regions, usdToInrRate, lastUpdated: new Date().toISOString() });
+    res.status(200).json({ startDate, endDate, pod, regions, usdToInrRate, lastUpdated: new Date().toISOString() });
   } catch (err) {
     console.error('[clg-spends]', err);
     res.status(500).json({ error: err.message });
