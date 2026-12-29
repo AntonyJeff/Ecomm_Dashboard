@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ABM Dashboard - Admin Panel</title>
+<style>
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  --page:    #0a0c16;
+  --surface: #0f1221;
+  --text:    #e2e8f0;
+  --text-2:  #94a3b8;
+  --muted:   #4a5568;
+  --border:  #1a1f35;
+  --accent:  #6c5ce7;
+  --accent-2:#a29bfe;
+  --danger:  #ef4444;
+}
+* { box-sizing: border-box; margin: 0; }
+body {
+  background: var(--page);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.admin-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 20px 32px; border-bottom: 1px solid var(--border);
+}
+.admin-header h1 { font-size: 20px; font-weight: 700; }
+.admin-header-actions { display: flex; gap: 12px; align-items: center; }
+.admin-header-actions a, .admin-header-actions button {
+  font-size: 13px; color: var(--text-2); background: none; border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 14px; cursor: pointer; text-decoration: none;
+  transition: border-color 0.2s;
+}
+.admin-header-actions a:hover, .admin-header-actions button:hover { border-color: var(--accent); color: var(--text); }
+.admin-body { max-width: 1000px; margin: 32px auto; padding: 0 24px; }
+.admin-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+.admin-toolbar h2 { font-size: 16px; font-weight: 600; }
+.btn-add {
+  background: var(--accent); color: #fff; border: none; border-radius: 8px;
+  padding: 8px 18px; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.btn-add:hover { opacity: 0.9; }
+.users-table { width: 100%; border-collapse: collapse; }
+.users-table th {
+  text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;
+  color: var(--text-2); padding: 10px 12px; border-bottom: 1px solid var(--border);
+}
+.users-table td {
+  padding: 12px; border-bottom: 1px solid var(--border); font-size: 14px; vertical-align: middle;
+}
+.role-badge {
+  display: inline-block; padding: 2px 10px; border-radius: 10px; font-size: 11px; font-weight: 600;
+}
+.role-badge.super_admin { background: rgba(108,92,231,0.18); color: var(--accent-2); }
+.role-badge.admin { background: rgba(27,175,122,0.15); color: #34d399; }
+.pod-tag {
+  display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px;
+  background: rgba(148,163,184,0.1); color: var(--text-2); margin: 2px;
+}
+.action-btns { display: flex; gap: 8px; }
+.action-btns button {
+  background: none; border: 1px solid var(--border); border-radius: 6px;
+  padding: 4px 12px; font-size: 12px; cursor: pointer; color: var(--text-2);
+}
+.action-btns button:hover { border-color: var(--accent); color: var(--text); }
+.action-btns button.btn-delete:hover { border-color: var(--danger); color: var(--danger); }
+
+.modal-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: none;
+  align-items: center; justify-content: center; z-index: 1000;
+}
+.modal-overlay.active { display: flex; }
+.modal-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+  padding: 32px; width: 100%; max-width: 440px; box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+}
+.modal-card h3 { font-size: 17px; margin-bottom: 20px; }
+.form-group { margin-bottom: 16px; }
+.form-group label { display: block; font-size: 13px; color: var(--text-2); margin-bottom: 5px; font-weight: 500; }
+.form-group input, .form-group select {
+  width: 100%; padding: 9px 12px; background: var(--page); border: 1px solid var(--border);
+  border-radius: 8px; color: var(--text); font-size: 14px; outline: none;
+}
+.form-group input:focus, .form-group select:focus { border-color: var(--accent); }
+.checkbox-group { display: flex; gap: 16px; flex-wrap: wrap; }
+.checkbox-group label {
+  display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text);
+  cursor: pointer;
+}
+.checkbox-group input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
+.modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 24px; }
+.modal-actions button {
+  padding: 8px 20px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.btn-cancel { background: none; border: 1px solid var(--border); color: var(--text-2); }
+.btn-cancel:hover { border-color: var(--accent); }
+.btn-save { background: var(--accent); color: #fff; border: none; }
+.btn-save:hover { opacity: 0.9; }
+.form-error { color: #f87171; font-size: 12px; margin-top: 8px; display: none; }
+.empty-state { text-align: center; color: var(--text-2); padding: 48px 0; font-size: 14px; }
+</style>
+</head>
+<body>
+  <div class="admin-header">
+    <h1>Admin Panel</h1>
+    <div class="admin-header-actions">
+      <a href="/">Back to Dashboard</a>
+      <button id="logoutBtn">Sign Out</button>
+    </div>
+  </div>
+  <div class="admin-body">
+    <div class="admin-toolbar">
+      <h2>Users</h2>
+      <button class="btn-add" id="addUserBtn">+ Add User</button>
+    </div>
+    <table class="users-table">
+      <thead>
+        <tr><th>Name</th><th>Email</th><th>Role</th><th>Pods</th><th>Actions</th></tr>
+      </thead>
+      <tbody id="usersBody"></tbody>
+    </table>
+    <div class="empty-state" id="emptyState" style="display:none;">No users yet.</div>
+  </div>
+
+  <div class="modal-overlay" id="userModal">
+    <div class="modal-card">
+      <h3 id="modalTitle">Add User</h3>
+      <div class="form-group">
+        <label for="userName">Name</label>
+        <input type="text" id="userName" placeholder="Full name" required>
+      </div>
+      <div class="form-group">
+        <label for="userEmail">Email</label>
+        <input type="email" id="userEmail" placeholder="user@netcore.ai" required>
+      </div>
+      <div class="form-group">
+        <label for="userRole">Role</label>
+        <select id="userRole">
+          <option value="admin">Admin</option>
+          <option value="super_admin">Super Admin</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Pods</label>
+        <div class="checkbox-group">
+          <label><input type="checkbox" name="pod" value="ecomm"> Ecomm</label>
+          <label><input type="checkbox" name="pod" value="bfsi"> BFSI</label>
+          <label><input type="checkbox" name="pod" value="dimi"> DIMI</label>
+        </div>
+      </div>
+      <div class="form-error" id="formError"></div>
+      <div class="modal-actions">
+        <button class="btn-cancel" id="cancelBtn">Cancel</button>
+        <button class="btn-save" id="saveBtn">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentUser = null;
+    let editingId = null;
+
+    async function checkAuth() {
+      try {
+        const res = await fetch('/api/auth/me');
+        if (!res.ok) { window.location.href = '/login.html'; return; }
+        const data = await res.json();
+        if (data.user.role !== 'super_admin') { window.location.href = '/'; return; }
+        currentUser = data.user;
+        loadUsers();
+      } catch { window.location.href = '/login.html'; }
+    }
+
+    async function loadUsers() {
+      const res = await fetch('/api/auth/users');
+      const data = await res.json();
+      renderUsers(data.users);
+    }
+
+    function renderUsers(users) {
+      const tbody = document.getElementById('usersBody');
+      const empty = document.getElementById('emptyState');
+      if (!users.length) { tbody.innerHTML = ''; empty.style.display = 'block'; return; }
+      empty.style.display = 'none';
+      tbody.innerHTML = users.map(u => `
+        <tr>
+          <td>${esc(u.name)}</td>
+          <td>${esc(u.email)}</td>
+          <td><span class="role-badge ${u.role}">${u.role === 'super_admin' ? 'Super Admin' : 'Admin'}</span></td>
+          <td>${u.pods.map(p => `<span class="pod-tag">${esc(p.toUpperCase())}</span>`).join('')}</td>
+          <td class="action-btns">
+            <button onclick="editUser('${u.id}')">Edit</button>
+            ${u.email.toLowerCase() !== currentUser.email.toLowerCase() ? `<button class="btn-delete" onclick="deleteUser('${u.id}', '${esc(u.name)}')">Delete</button>` : ''}
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+
+    document.getElementById('addUserBtn').addEventListener('click', () => {
+      editingId = null;
+      document.getElementById('modalTitle').textContent = 'Add User';
+      document.getElementById('userName').value = '';
+      document.getElementById('userEmail').value = '';
+      document.getElementById('userRole').value = 'admin';
+      document.querySelectorAll('input[name="pod"]').forEach(cb => cb.checked = false);
+      document.getElementById('formError').style.display = 'none';
+      document.getElementById('userModal').classList.add('active');
+    });
+
+    window.editUser = async function(id) {
+      const res = await fetch('/api/auth/users');
+      const data = await res.json();
+      const user = data.users.find(u => u.id === id);
+      if (!user) return;
+      editingId = id;
+      document.getElementById('modalTitle').textContent = 'Edit User';
+      document.getElementById('userName').value = user.name;
+      document.getElementById('userEmail').value = user.email;
+      document.getElementById('userRole').value = user.role;
+      document.querySelectorAll('input[name="pod"]').forEach(cb => {
+        cb.checked = user.pods.includes(cb.value);
+      });
+      document.getElementById('formError').style.display = 'none';
+      document.getElementById('userModal').classList.add('active');
+    };
+
+    window.deleteUser = async function(id, name) {
+      if (!confirm(`Delete user "${name}"?`)) return;
+      const res = await fetch(`/api/auth/users/${id}`, { method: 'DELETE' });
+      if (res.ok) loadUsers();
+      else { const d = await res.json(); alert(d.error || 'Failed to delete'); }
+    };
+
+    document.getElementById('cancelBtn').addEventListener('click', () => {
+      document.getElementById('userModal').classList.remove('active');
+    });
+
+    document.getElementById('saveBtn').addEventListener('click', async () => {
+      const name = document.getElementById('userName').value.trim();
+      const email = document.getElementById('userEmail').value.trim();
+      const role = document.getElementById('userRole').value;
+      const pods = [...document.querySelectorAll('input[name="pod"]:checked')].map(cb => cb.value);
+      const errEl = document.getElementById('formError');
+
+      if (!name || !email) { errEl.textContent = 'Name and email are required.'; errEl.style.display = 'block'; return; }
+      if (!pods.length) { errEl.textContent = 'Select at least one pod.'; errEl.style.display = 'block'; return; }
+
+      const url = editingId ? `/api/auth/users/${editingId}` : '/api/auth/users';
+      const method = editingId ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, email, role, pods }),
+      });
+      const data = await res.json();
+      if (!res.ok) { errEl.textContent = data.error || 'Failed to save.'; errEl.style.display = 'block'; return; }
+      document.getElementById('userModal').classList.remove('active');
+      loadUsers();
+    });
+
+    document.getElementById('logoutBtn').addEventListener('click', async () => {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      window.location.href = '/login.html';
+    });
+
+    checkAuth();
+  </script>
+</body>
+</html>

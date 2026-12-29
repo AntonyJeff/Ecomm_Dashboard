@@ -1,0 +1,13 @@
+[
+  {
+    "id": "1",
+    "name": "Antony Jefrin",
+    "email": "antony.jefrin@netcore.ai",
+    "role": "super_admin",
+    "pods": [
+      "ecomm",
+      "bfsi",
+      "dimi"
+    ]
+  }
+]

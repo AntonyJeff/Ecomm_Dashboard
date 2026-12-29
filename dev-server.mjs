@@ -12,10 +12,15 @@ dotenv.config({ path: path.join(__dirname, '.env.local') });
 const apiDir = path.join(__dirname, 'api');
 const app = express();
 
+app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
+const authMod = await import(pathToFileURL(path.join(apiDir, 'auth.js')).href);
+app.use('/api/auth', authMod.default);
+console.log('[dev-server] /api/auth (router)');
+
 for (const file of readdirSync(apiDir)) {
-  if (!file.endsWith('.js')) continue;
+  if (!file.endsWith('.js') || file === 'auth.js') continue;
   const route = `/api/${file.replace(/\.js$/, '')}`;
   const mod = await import(pathToFileURL(path.join(apiDir, file)).href);
   app.get(route, (req, res) => mod.default(req, res));
