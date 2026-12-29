@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { google } from 'googleapis';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
@@ -8,10 +9,62 @@ const USERS_FILE = join(__dirname, '..', 'data', 'users.json');
 const TOKEN_SECRET = process.env.AUTH_SECRET || 'abm-dashboard-dev-secret-change-in-prod';
 const TOKEN_MAX_AGE = 86400;
 
-function readUsers() {
-  return JSON.parse(readFileSync(USERS_FILE, 'utf-8'));
+function getSheetsClient() {
+  const email = process.env.GOOGLE_CLIENT_EMAIL;
+  const key = process.env.GOOGLE_PRIVATE_KEY;
+  if (!email || !key) return null;
+  const auth = new google.auth.GoogleAuth({
+    credentials: { client_email: email, private_key: key.replace(/\\n/g, '\n') },
+    scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+  });
+  return auth.getClient().then(client => ({
+    sheets: google.sheets({ version: 'v4', auth: client }),
+    sheetId: process.env.CLG_SHEET_ID,
+  }));
 }
-function writeUsers(users) {
+
+async function readUsers() {
+  try {
+    const g = await getSheetsClient();
+    if (g) {
+      const res = await g.sheets.spreadsheets.values.get({
+        spreadsheetId: g.sheetId,
+        range: 'users',
+        valueRenderOption: 'UNFORMATTED_VALUE',
+      });
+      const rows = res.data.values || [];
+      if (rows.length < 2) return [];
+      const headers = rows[0];
+      return rows.slice(1).filter(r => r[0]).map(r => ({
+        id: String(r[headers.indexOf('id')] || ''),
+        name: String(r[headers.indexOf('name')] || ''),
+        email: String(r[headers.indexOf('email')] || ''),
+        role: String(r[headers.indexOf('role')] || 'admin'),
+        pods: String(r[headers.indexOf('pods')] || '').split(',').map(p => p.trim()).filter(Boolean),
+      }));
+    }
+  } catch {}
+  if (existsSync(USERS_FILE)) return JSON.parse(readFileSync(USERS_FILE, 'utf-8'));
+  return [];
+}
+
+async function writeUsers(users) {
+  const g = await getSheetsClient();
+  if (g) {
+    const headers = ['id', 'name', 'email', 'role', 'pods'];
+    const rows = [headers, ...users.map(u => [u.id, u.name, u.email, u.role, u.pods.join(',')])];
+    await g.sheets.spreadsheets.values.update({
+      spreadsheetId: g.sheetId,
+      range: 'users',
+      valueInputOption: 'RAW',
+      requestBody: { values: rows },
+    });
+    await g.sheets.spreadsheets.values.clear({
+      spreadsheetId: g.sheetId,
+      range: `users!A${rows.length + 1}:E1000`,
+    });
+    return;
+  }
   writeFileSync(USERS_FILE, JSON.stringify(users, null, 2));
 }
 
@@ -69,7 +122,7 @@ export default async function handler(req, res) {
   if (path === '/login' && method === 'POST') {
     const { name, email } = await parseBody(req);
     if (!name || !email) return res.status(400).json({ error: 'Name and email are required' });
-    const users = readUsers();
+    const users = await readUsers();
     const user = users.find(u => u.email.toLowerCase() === email.toLowerCase() && u.name.toLowerCase() === name.toLowerCase());
     if (!user) return res.status(401).json({ error: 'User not found. Contact your admin for access.' });
     const token = signToken({ id: user.id, name: user.name, email: user.email, role: user.role, pods: user.pods });
@@ -92,7 +145,7 @@ export default async function handler(req, res) {
     const user = getUser(req);
     if (!user) return res.status(401).json({ error: 'Not authenticated' });
     if (user.role !== 'super_admin') return res.status(403).json({ error: 'Forbidden' });
-    return res.json({ users: readUsers() });
+    return res.json({ users: await readUsers() });
   }
 
   if (path === '/users' && method === 'POST') {
@@ -102,12 +155,12 @@ export default async function handler(req, res) {
     const { name, email, role, pods } = await parseBody(req);
     if (!name || !email || !role || !pods || !pods.length) return res.status(400).json({ error: 'name, email, role, and pods are required' });
     if (!['super_admin', 'admin'].includes(role)) return res.status(400).json({ error: 'role must be super_admin or admin' });
-    const users = readUsers();
+    const users = await readUsers();
     if (users.find(u => u.email.toLowerCase() === email.toLowerCase())) return res.status(409).json({ error: 'A user with this email already exists' });
     const maxId = users.reduce((m, u) => Math.max(m, parseInt(u.id, 10) || 0), 0);
     const newUser = { id: String(maxId + 1), name, email, role, pods };
     users.push(newUser);
-    try { writeUsers(users); } catch { return res.status(500).json({ error: 'Cannot save users in this environment. Use the local dev server to manage users.' }); }
+    await writeUsers(users);
     return res.json({ success: true, user: newUser });
   }
 
@@ -117,7 +170,7 @@ export default async function handler(req, res) {
     if (!user) return res.status(401).json({ error: 'Not authenticated' });
     if (user.role !== 'super_admin') return res.status(403).json({ error: 'Forbidden' });
     const { name, email, role, pods } = await parseBody(req);
-    const users = readUsers();
+    const users = await readUsers();
     const idx = users.findIndex(u => u.id === editMatch[1]);
     if (idx === -1) return res.status(404).json({ error: 'User not found' });
     if (name) users[idx].name = name;
@@ -128,7 +181,7 @@ export default async function handler(req, res) {
     }
     if (role && ['super_admin', 'admin'].includes(role)) users[idx].role = role;
     if (pods && pods.length) users[idx].pods = pods;
-    try { writeUsers(users); } catch { return res.status(500).json({ error: 'Cannot save users in this environment. Use the local dev server to manage users.' }); }
+    await writeUsers(users);
     return res.json({ success: true, user: users[idx] });
   }
 
@@ -136,12 +189,12 @@ export default async function handler(req, res) {
     const user = getUser(req);
     if (!user) return res.status(401).json({ error: 'Not authenticated' });
     if (user.role !== 'super_admin') return res.status(403).json({ error: 'Forbidden' });
-    const users = readUsers();
+    const users = await readUsers();
     const idx = users.findIndex(u => u.id === editMatch[1]);
     if (idx === -1) return res.status(404).json({ error: 'User not found' });
     if (users[idx].email.toLowerCase() === user.email.toLowerCase()) return res.status(400).json({ error: 'Cannot delete yourself' });
     users.splice(idx, 1);
-    try { writeUsers(users); } catch { return res.status(500).json({ error: 'Cannot save users in this environment. Use the local dev server to manage users.' }); }
+    await writeUsers(users);
     return res.json({ success: true });
   }
 
