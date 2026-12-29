@@ -16,8 +16,9 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 const authMod = await import(pathToFileURL(path.join(apiDir, 'auth.js')).href);
-app.use('/api/auth', authMod.default);
-console.log('[dev-server] /api/auth (router)');
+app.all('/api/auth/*', (req, res) => authMod.default(req, res));
+app.all('/api/auth', (req, res) => authMod.default(req, res));
+console.log('[dev-server] /api/auth/*');
 
 for (const file of readdirSync(apiDir)) {
   if (!file.endsWith('.js') || file === 'auth.js') continue;

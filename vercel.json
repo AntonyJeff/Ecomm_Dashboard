@@ -1,4 +1,7 @@
 {
+  "rewrites": [
+    { "source": "/api/auth/:path*", "destination": "/api/auth" }
+  ],
   "headers": [
     {
       "source": "/app.js",
@@ -10,6 +13,14 @@
     },
     {
       "source": "/index.html",
+      "headers": [{ "key": "Cache-Control", "value": "no-cache, must-revalidate" }]
+    },
+    {
+      "source": "/login.html",
+      "headers": [{ "key": "Cache-Control", "value": "no-cache, must-revalidate" }]
+    },
+    {
+      "source": "/admin.html",
       "headers": [{ "key": "Cache-Control", "value": "no-cache, must-revalidate" }]
     }
   ]
