@@ -377,11 +377,20 @@ const SQL_METRIC_COLUMNS_KEYS = ['engagementScore', 'mrr', 'opportunityCount', '
 // Leads tab's Status cells (`.pivot-cell-clickable` + data-records).
 function sqlMetricCells(metrics, bold, columns, records, label) {
   const keys = columns ? columns.map(c => c.key) : SQL_METRIC_COLUMNS_KEYS;
-  const clickable = records && records.length;
-  const extra = clickable
-    ? ` pivot-cell-clickable" data-record-kind="opportunity" data-status-label="${escapeHtml(label || 'Opportunities')}" data-records="${encodeURIComponent(JSON.stringify(records))}`
-    : '';
-  return keys.map(key => `<td class="pivot-cell${bold ? ' pivot-cell-count' : ''}${extra}">${(SQL_METRIC_FMT[key] || fmtInt)(metrics[key] || 0)}</td>`).join('');
+  const hasRecords = records && records.length;
+  const encoded = hasRecords ? encodeURIComponent(JSON.stringify(records)) : '';
+  const safeLabel = escapeHtml(label || 'Opportunities');
+  return keys.map(key => {
+    // The popup lists distinct Opportunities, so only cells whose number IS a
+    // count of opportunities (Opportunity Count) or sums per-opportunity (MRR)
+    // get click-through. "Record Count" counts line items, which would make the
+    // popup's "N opportunities" header contradict the cell -- leave it inert.
+    const clickable = hasRecords && key !== 'recordCount';
+    const extra = clickable
+      ? ` pivot-cell-clickable" data-record-kind="opportunity" data-status-label="${safeLabel}" data-records="${encoded}`
+      : '';
+    return `<td class="pivot-cell${bold ? ' pivot-cell-count' : ''}${extra}">${(SQL_METRIC_FMT[key] || fmtInt)(metrics[key] || 0)}</td>`;
+  }).join('');
 }
 
 function renderSqlHead(columns) {

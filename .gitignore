@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 .vercel
 devserver.log
+data/.auth_secret

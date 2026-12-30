@@ -10,6 +10,7 @@
 // would be mathematically wrong once days of very different volume are
 // combined.
 import { google } from 'googleapis';
+import { getUserFromReq } from './auth.js';
 
 // LinkedIn: region comes from the Campaign Group Name, matched case-insensitively.
 // Verified live against the sheet (2026-10-09): MEA's group exists as TWO distinct
@@ -564,6 +565,13 @@ export default async function handler(req, res) {
     const startTS = dayTS(startDate);
     const endTS = dayTS(endDate);
     const pod = (req.query && req.query.pod) || 'ecomm';
+
+    // Enforce pod access server-side (see clg-regions.js for rationale).
+    const authUser = await getUserFromReq(req);
+    if (!authUser) return res.status(401).json({ error: 'Not authenticated' });
+    if (authUser.role !== 'super_admin' && !(authUser.pods || []).includes(pod)) {
+      return res.status(403).json({ error: 'You do not have access to this pod.' });
+    }
 
     const isCampaignForPod = pod === 'bfsi' ? isBfsiCampaign : pod === 'dimi' ? isDimiCampaign : isEcommCampaign;
     const linkedinGroupMap = pod === 'bfsi' ? BFSI_LINKEDIN_GROUP_TO_REGION : LINKEDIN_GROUP_TO_REGION;

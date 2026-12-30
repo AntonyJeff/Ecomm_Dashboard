@@ -1,4 +1,5 @@
 import { google } from 'googleapis';
+import { getUserFromReq } from './auth.js';
 
 // One sheet per (region, stage). Rolling out stage by stage -- only the sheets
 // that actually exist get real data; the rest resolve to an empty/zeroed
@@ -1562,6 +1563,17 @@ const DIMI_SQL_REGION_CONFIG = {
 
 export default async function handler(req, res) {
   try {
+    // Pod access is enforced server-side here, not just by hiding dropdown
+    // options in the browser -- an authenticated user may only read pods they're
+    // assigned (super_admins may read any). Without this, anyone could curl
+    // another pod's data directly.
+    const pod = (req.query && req.query.pod) || 'ecomm';
+    const authUser = await getUserFromReq(req);
+    if (!authUser) return res.status(401).json({ error: 'Not authenticated' });
+    if (authUser.role !== 'super_admin' && !(authUser.pods || []).includes(pod)) {
+      return res.status(403).json({ error: 'You do not have access to this pod.' });
+    }
+
     const startDate = (req.query && req.query.startDate) || '2026-04-01';
     const endDate = (req.query && req.query.endDate) || new Date().toISOString().slice(0, 10);
     const startTS = dayTS(startDate);
@@ -1577,8 +1589,6 @@ export default async function handler(req, res) {
     const client = await auth.getClient();
     const sheets = google.sheets({ version: 'v4', auth: client });
     const sheetId = process.env.CLG_SHEET_ID;
-
-    const pod = (req.query && req.query.pod) || 'ecomm';
 
     const STAGE_KEYS = ['lead', 'iql', 'mql', 'sql'];
     const regionSheets = pod === 'bfsi' ? BFSI_REGION_SHEETS : REGION_SHEETS;
@@ -1681,7 +1691,10 @@ export default async function handler(req, res) {
 
         for (const [stageKey, statusValue, label] of [['iql', 'IQL', 'IQL'], ['mql', 'MQL', 'MQL']]) {
           const filtered = filterDimiRowsByStatus(leadRows, statusValue);
-          const stageResult = buildStage(filtered, startTS, endTS, { ...DIMI_STAGE_CONFIG, label });
+          // IQL/MQL feed only the Trends charts -- no pivot table is rendered for
+          // them, so drop the synthetic "Total Leads" column and the per-record
+          // detail payload the Leads tab needs (both would be dead weight here).
+          const stageResult = buildStage(filtered, startTS, endTS, { ...DIMI_STAGE_CONFIG, label, extraTotalColumn: null, includeRecordDetail: false });
           result[region][stageKey] = { label, ...stageResult };
         }
 

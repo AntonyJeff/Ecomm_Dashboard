@@ -6,8 +6,55 @@ import crypto from 'node:crypto';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const USERS_FILE = join(__dirname, '..', 'data', 'users.json');
-const TOKEN_SECRET = process.env.AUTH_SECRET || 'abm-dashboard-dev-secret-change-in-prod';
+const LOCAL_SECRET_FILE = join(__dirname, '..', 'data', '.auth_secret');
 const TOKEN_MAX_AGE = 86400;
+
+// The HMAC signing secret is NEVER hardcoded in the repo (a committed secret is
+// a public secret). Resolution order, cached per process after first read:
+//   1. AUTH_SECRET env var, if set.
+//   2. The `auth_config` tab (cell A1) of the Google Sheet -- generated and
+//      stored there on first run. Keeps the secret out of the repo, needs no
+//      env var, and survives serverless cold starts (unlike a per-start random).
+//   3. Local dev with no Google creds: a gitignored data/.auth_secret file.
+// If none can be established, signing fails closed (no token is issued/accepted)
+// rather than silently falling back to a guessable value.
+let cachedSecret = null;
+async function getSigningSecret() {
+  if (cachedSecret) return cachedSecret;
+  if (process.env.AUTH_SECRET) { cachedSecret = process.env.AUTH_SECRET; return cachedSecret; }
+
+  const g = await getSheetsClient();
+  if (g) {
+    try {
+      const res = await g.sheets.spreadsheets.values.get({ spreadsheetId: g.sheetId, range: 'auth_config!A1' });
+      const val = res.data.values?.[0]?.[0];
+      if (val) { cachedSecret = String(val); return cachedSecret; }
+    } catch {}
+    // Not present yet -- generate once and persist to the sheet.
+    const secret = crypto.randomBytes(32).toString('hex');
+    try {
+      const meta = await g.sheets.spreadsheets.get({ spreadsheetId: g.sheetId, fields: 'sheets.properties.title' });
+      const tabs = (meta.data.sheets || []).map(s => s.properties.title);
+      if (!tabs.includes('auth_config')) {
+        await g.sheets.spreadsheets.batchUpdate({ spreadsheetId: g.sheetId, requestBody: { requests: [{ addSheet: { properties: { title: 'auth_config' } } }] } });
+      }
+      await g.sheets.spreadsheets.values.update({ spreadsheetId: g.sheetId, range: 'auth_config!A1', valueInputOption: 'RAW', requestBody: { values: [[secret]] } });
+      cachedSecret = secret;
+      return cachedSecret;
+    } catch {}
+  }
+
+  // Local dev fallback: a persisted random secret file (gitignored).
+  try {
+    if (existsSync(LOCAL_SECRET_FILE)) { cachedSecret = readFileSync(LOCAL_SECRET_FILE, 'utf-8').trim(); return cachedSecret; }
+    const secret = crypto.randomBytes(32).toString('hex');
+    writeFileSync(LOCAL_SECRET_FILE, secret);
+    cachedSecret = secret;
+    return cachedSecret;
+  } catch {}
+
+  return null;
+}
 
 function getSheetsClient() {
   const email = process.env.GOOGLE_CLIENT_EMAIL;
@@ -68,21 +115,25 @@ async function writeUsers(users) {
   writeFileSync(USERS_FILE, JSON.stringify(users, null, 2));
 }
 
-function signToken(payload) {
+function signToken(payload, secret) {
   const data = Buffer.from(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + TOKEN_MAX_AGE })).toString('base64url');
-  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(data).digest('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(data).digest('base64url');
   return data + '.' + sig;
 }
 
-function verifyToken(token) {
-  if (!token) return null;
+function verifyToken(token, secret) {
+  if (!token || !secret) return null;
   const [data, sig] = token.split('.');
   if (!data || !sig) return null;
-  const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(data).digest('base64url');
-  if (sig !== expected) return null;
+  const expected = crypto.createHmac('sha256', secret).update(data).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
   try {
     const payload = JSON.parse(Buffer.from(data, 'base64url').toString());
-    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) return null;
+    // A valid, unexpired exp is mandatory -- a token that simply omits exp must
+    // NOT be treated as non-expiring.
+    if (typeof payload.exp !== 'number' || payload.exp < Math.floor(Date.now() / 1000)) return null;
     return payload;
   } catch { return null; }
 }
@@ -95,8 +146,15 @@ function getCookie(req, name) {
     ?.slice(name.length + 1) || null;
 }
 
-function getUser(req) {
-  return verifyToken(getCookie(req, 'abm_token'));
+async function getUser(req) {
+  const secret = await getSigningSecret();
+  return verifyToken(getCookie(req, 'abm_token'), secret);
+}
+
+// Exported for the data APIs (clg-regions/clg-spends) to enforce pod access
+// server-side -- returns the authenticated user payload or null.
+export async function getUserFromReq(req) {
+  return getUser(req);
 }
 
 function parseBody(req) {
@@ -125,7 +183,9 @@ export default async function handler(req, res) {
     const users = await readUsers();
     const user = users.find(u => u.email.toLowerCase() === email.toLowerCase() && u.name.toLowerCase() === name.toLowerCase());
     if (!user) return res.status(401).json({ error: 'User not found. Contact your admin for access.' });
-    const token = signToken({ id: user.id, name: user.name, email: user.email, role: user.role, pods: user.pods });
+    const secret = await getSigningSecret();
+    if (!secret) return res.status(500).json({ error: 'Auth is not configured on this server (no signing secret available).' });
+    const token = signToken({ id: user.id, name: user.name, email: user.email, role: user.role, pods: user.pods }, secret);
     res.setHeader('Set-Cookie', `abm_token=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${TOKEN_MAX_AGE}`);
     return res.json({ success: true, user: { id: user.id, name: user.name, email: user.email, role: user.role, pods: user.pods } });
   }
@@ -136,20 +196,20 @@ export default async function handler(req, res) {
   }
 
   if (path === '/me' && method === 'GET') {
-    const user = getUser(req);
+    const user = await getUser(req);
     if (!user) return res.status(401).json({ error: 'Not authenticated' });
     return res.json({ user });
   }
 
   if (path === '/users' && method === 'GET') {
-    const user = getUser(req);
+    const user = await getUser(req);
     if (!user) return res.status(401).json({ error: 'Not authenticated' });
     if (user.role !== 'super_admin') return res.status(403).json({ error: 'Forbidden' });
     return res.json({ users: await readUsers() });
   }
 
   if (path === '/users' && method === 'POST') {
-    const user = getUser(req);
+    const user = await getUser(req);
     if (!user) return res.status(401).json({ error: 'Not authenticated' });
     if (user.role !== 'super_admin') return res.status(403).json({ error: 'Forbidden' });
     const { name, email, role, pods } = await parseBody(req);
@@ -166,7 +226,7 @@ export default async function handler(req, res) {
 
   const editMatch = path.match(/^\/users\/(.+)$/);
   if (editMatch && method === 'PUT') {
-    const user = getUser(req);
+    const user = await getUser(req);
     if (!user) return res.status(401).json({ error: 'Not authenticated' });
     if (user.role !== 'super_admin') return res.status(403).json({ error: 'Forbidden' });
     const { name, email, role, pods } = await parseBody(req);
@@ -186,7 +246,7 @@ export default async function handler(req, res) {
   }
 
   if (editMatch && method === 'DELETE') {
-    const user = getUser(req);
+    const user = await getUser(req);
     if (!user) return res.status(401).json({ error: 'Not authenticated' });
     if (user.role !== 'super_admin') return res.status(403).json({ error: 'Forbidden' });
     const users = await readUsers();
