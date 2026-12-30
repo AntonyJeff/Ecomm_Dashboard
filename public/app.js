@@ -371,10 +371,11 @@ function renderSqlKpis(grandTotal, kpiKeys) {
   `).join('');
 }
 
-function sqlMetricCells(metrics, bold) {
-  return SQL_METRIC_COLUMNS_KEYS.map(key => `<td class="pivot-cell${bold ? ' pivot-cell-count' : ''}">${SQL_METRIC_FMT[key](metrics[key])}</td>`).join('');
-}
 const SQL_METRIC_COLUMNS_KEYS = ['engagementScore', 'mrr', 'opportunityCount', 'sdrTracker', 'arr', 'recordCount'];
+function sqlMetricCells(metrics, bold, columns) {
+  const keys = columns ? columns.map(c => c.key) : SQL_METRIC_COLUMNS_KEYS;
+  return keys.map(key => `<td class="pivot-cell${bold ? ' pivot-cell-count' : ''}">${(SQL_METRIC_FMT[key] || fmtInt)(metrics[key] || 0)}</td>`).join('');
+}
 
 function renderSqlHead(columns) {
   return `
@@ -407,7 +408,7 @@ function renderSqlBody(table) {
         ${quarterCell}
         ${sourceCell}
         <td class="pin pin-metric${isSubtotal ? ' pivot-cell-count' : ''}"${subSourceColspan}>${escapeHtml(subSourceLabel)}</td>
-        ${sqlMetricCells(row.metrics, isSubtotal)}
+        ${sqlMetricCells(row.metrics, isSubtotal, table.columns)}
       </tr>
     `;
   }).join('');
@@ -419,7 +420,7 @@ function renderSqlFoot(table) {
       <td class="pin pin-quarter">Total</td>
       <td class="pin pin-subsource"></td>
       <td class="pin pin-metric"></td>
-      ${sqlMetricCells(table.grandTotal, true)}
+      ${sqlMetricCells(table.grandTotal, true, table.columns)}
     </tr>
   `;
 }
@@ -527,6 +528,14 @@ function render() {
   const prevRegionData = leadsPrevData && leadsPrevData.regions[activeRegion];
   const prevPivot = prevRegionData && prevRegionData[activeStage] ? prevRegionData[activeStage].pivot : null;
   app.appendChild(renderRegion(activeRegion, activeStage, data, prevPivot));
+
+  if (activePod === 'dimi' && activeStage === 'lead') {
+    const sqlData = lastData.regions[activeRegion].sql;
+    if (sqlData && sqlData.table && sqlData.table.rows.length) {
+      app.appendChild(renderSqlRegion(sqlData));
+    }
+  }
+
   animateViewIn(app);
 }
 
