@@ -1399,6 +1399,29 @@ function sumDimiSqlLineItems(items) {
   return m;
 }
 
+// One record per distinct Opportunity (line items collapsed, their MRR summed)
+// so the click-through popup lists opportunities -- matching the cell's
+// "Opportunity Count" and summing to its MRR. id is the OpportunityId so the
+// card links straight to the Salesforce Opportunity record.
+function dimiOppRecords(items) {
+  const byOpp = new Map();
+  for (const item of items) {
+    if (!byOpp.has(item.oppId)) {
+      byOpp.set(item.oppId, {
+        id: item.oppId,
+        name: item.oppName || '(unnamed opportunity)',
+        company: item.accountName,
+        source: item.source,
+        team: item.subSource,
+        marginType: item.marginType,
+        mrr: 0,
+      });
+    }
+    byOpp.get(item.oppId).mrr += item.mrr;
+  }
+  return [...byOpp.values()];
+}
+
 function emptyDimiSqlStageResult(regionCfg) {
   return {
     totalRecords: 0, chartMode: 'breakdown', dateAxisLabel: 'SQL Change Date',
@@ -1419,6 +1442,9 @@ function buildDimiSqlStage(rows, startTS, endTS, regionCfg) {
     source: findCol(h, 'Opportunity_Source__c'),
     subSource: findCol(h, 'Owner_Team__c'),
     mrr: findCol(h, 'Product_Amount_MRR__c'),
+    oppName: findCol(h, 'Opportunity_Name'),
+    accountName: findCol(h, 'Account_Name'),
+    marginType: findCol(h, 'Margin_Type_New__c'),
   };
 
   const items = [];
@@ -1432,6 +1458,9 @@ function buildDimiSqlStage(rows, startTS, endTS, regionCfg) {
       subSource: (row[cols.subSource] || '').toString().trim() || '-',
       oppId: row[cols.oppId],
       mrr: parseFloat(row[cols.mrr]) || 0,
+      oppName: (row[cols.oppName] || '').toString().trim(),
+      accountName: (row[cols.accountName] || '').toString().trim(),
+      marginType: (row[cols.marginType] || '').toString().trim(),
     });
   }
 
@@ -1486,13 +1515,14 @@ function buildDimiSqlStage(rows, startTS, endTS, regionCfg) {
 
       const sourceRowsStart = tableRows.length;
       for (const subSource of subSources) {
-        tableRows.push({ type: 'data', quarter, source, subSource, metrics: sumDimiSqlLineItems(bySub.get(subSource)) });
+        const subItems = bySub.get(subSource);
+        tableRows.push({ type: 'data', quarter, source, subSource, metrics: sumDimiSqlLineItems(subItems), records: dimiOppRecords(subItems) });
       }
-      tableRows.push({ type: 'sourceSubtotal', quarter, source, subSource: 'Subtotal', metrics: sumDimiSqlLineItems(sourceItems) });
+      tableRows.push({ type: 'sourceSubtotal', quarter, source, subSource: 'Subtotal', metrics: sumDimiSqlLineItems(sourceItems), records: dimiOppRecords(sourceItems) });
       const sourceRowSpan = tableRows.length - sourceRowsStart;
       tableRows[sourceRowsStart].sourceRowSpan = sourceRowSpan;
     }
-    tableRows.push({ type: 'quarterSubtotal', quarter, source: 'Subtotal', subSource: '', metrics: sumDimiSqlLineItems(quarterItems) });
+    tableRows.push({ type: 'quarterSubtotal', quarter, source: 'Subtotal', subSource: '', metrics: sumDimiSqlLineItems(quarterItems), records: dimiOppRecords(quarterItems) });
     const quarterRowSpan = tableRows.length - quarterRowsStart;
     tableRows[quarterRowsStart].quarterRowSpan = quarterRowSpan;
   }
@@ -1520,7 +1550,7 @@ function buildDimiSqlStage(rows, startTS, endTS, regionCfg) {
     chart,
     mrrTrend,
     mrrChart,
-    table: { columns: DIMI_SQL_METRIC_COLUMNS, rows: tableRows, grandTotal: sumDimiSqlLineItems(items) },
+    table: { columns: DIMI_SQL_METRIC_COLUMNS, rows: tableRows, grandTotal: sumDimiSqlLineItems(items), grandTotalRecords: dimiOppRecords(items) },
   };
 }
 

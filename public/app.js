@@ -372,9 +372,16 @@ function renderSqlKpis(grandTotal, kpiKeys) {
 }
 
 const SQL_METRIC_COLUMNS_KEYS = ['engagementScore', 'mrr', 'opportunityCount', 'sdrTracker', 'arr', 'recordCount'];
-function sqlMetricCells(metrics, bold, columns) {
+// When `records` is passed (DIMI's opportunity table), each metric cell becomes
+// click-through to a popup of that cell's opportunities -- same mechanism as the
+// Leads tab's Status cells (`.pivot-cell-clickable` + data-records).
+function sqlMetricCells(metrics, bold, columns, records, label) {
   const keys = columns ? columns.map(c => c.key) : SQL_METRIC_COLUMNS_KEYS;
-  return keys.map(key => `<td class="pivot-cell${bold ? ' pivot-cell-count' : ''}">${(SQL_METRIC_FMT[key] || fmtInt)(metrics[key] || 0)}</td>`).join('');
+  const clickable = records && records.length;
+  const extra = clickable
+    ? ` pivot-cell-clickable" data-record-kind="opportunity" data-status-label="${escapeHtml(label || 'Opportunities')}" data-records="${encodeURIComponent(JSON.stringify(records))}`
+    : '';
+  return keys.map(key => `<td class="pivot-cell${bold ? ' pivot-cell-count' : ''}${extra}">${(SQL_METRIC_FMT[key] || fmtInt)(metrics[key] || 0)}</td>`).join('');
 }
 
 function renderSqlHead(columns) {
@@ -403,12 +410,17 @@ function renderSqlBody(table) {
     const isSubtotal = row.type !== 'data';
     const subSourceLabel = row.type === 'quarterSubtotal' ? 'Subtotal' : row.subSource;
     const subSourceColspan = row.type === 'sourceSubtotal' ? ' colspan="1"' : '';
+    const cellLabel = row.type === 'quarterSubtotal'
+      ? `${row.quarter} — All opportunities`
+      : row.type === 'sourceSubtotal'
+        ? `${row.quarter} · ${row.source} — Subtotal`
+        : `${row.quarter} · ${row.source} · ${row.subSource}`;
     return `
       <tr class="${isSubtotal ? 'pivot-total-row' : ''}">
         ${quarterCell}
         ${sourceCell}
         <td class="pin pin-metric${isSubtotal ? ' pivot-cell-count' : ''}"${subSourceColspan}>${escapeHtml(subSourceLabel)}</td>
-        ${sqlMetricCells(row.metrics, isSubtotal, table.columns)}
+        ${sqlMetricCells(row.metrics, isSubtotal, table.columns, row.records, cellLabel)}
       </tr>
     `;
   }).join('');
@@ -420,7 +432,7 @@ function renderSqlFoot(table) {
       <td class="pin pin-quarter">Total</td>
       <td class="pin pin-subsource"></td>
       <td class="pin pin-metric"></td>
-      ${sqlMetricCells(table.grandTotal, true, table.columns)}
+      ${sqlMetricCells(table.grandTotal, true, table.columns, table.grandTotalRecords, 'All opportunities')}
     </tr>
   `;
 }
@@ -1565,22 +1577,56 @@ function modalAccountCardHtml(r) {
   `;
 }
 
+// DIMI's opportunity table cells -- one card per Opportunity (line items
+// collapsed, MRR summed; see dimiOppRecords in the API). Opportunity Name links
+// to the Salesforce Opportunity (r.id is the OpportunityId).
+function modalOpportunityCardHtml(r) {
+  const baseUrl = (lastData && lastData.sfRecordBaseUrl) || '';
+  const metaBits = [r.team, r.marginType].filter(Boolean).map(escapeHtml).join(' · ');
+  return `
+    <div class="modal-timeline-item">
+      <span class="modal-timeline-dot">&#128188;</span>
+      <div class="modal-record-card">
+        <div class="modal-record-top">
+          <span class="modal-record-company">${escapeHtml(r.company) || '&mdash;'}</span>
+          <span class="modal-record-tag">${fmtCurrency(r.mrr || 0)}</span>
+        </div>
+        <a class="modal-record-name" href="${baseUrl}/${encodeURIComponent(r.id)}" target="_blank" rel="noopener">${escapeHtml(r.name)}</a>
+        <div class="modal-record-title">${metaBits || '&mdash;'}</div>
+        <div class="modal-record-source"><span>Source:</span> ${escapeHtml(r.source) || '&mdash;'}</div>
+      </div>
+    </div>
+  `;
+}
+
+const MODAL_NOUNS = {
+  lead: ['lead', 'leads'],
+  account: ['account', 'accounts'],
+  opportunity: ['opportunity', 'opportunities'],
+};
+
 function modalRenderRecords() {
-  const isAccount = modalKind === 'account';
-  const noun = isAccount ? 'account' : 'lead';
-  const searchFields = isAccount
+  const kind = modalKind;
+  const [nounSingular, nounPlural] = MODAL_NOUNS[kind] || MODAL_NOUNS.lead;
+  const nounFor = (n) => (n === 1 ? nounSingular : nounPlural);
+  const cardFn = kind === 'account' ? modalAccountCardHtml
+    : kind === 'opportunity' ? modalOpportunityCardHtml
+    : modalRecordCardHtml;
+  const searchFields = kind === 'account'
     ? (r) => [r.name, r.priority, r.industryVertical]
-    : (r) => [r.name, r.company, r.title, r.source];
+    : kind === 'opportunity'
+      ? (r) => [r.name, r.company, r.source, r.team]
+      : (r) => [r.name, r.company, r.title, r.source];
   const query = modalSearchInput.value.trim().toLowerCase();
   const records = query
     ? modalAllRecords.filter(r => searchFields(r).some(v => (v || '').toLowerCase().includes(query)))
     : modalAllRecords;
-  modalCountBadge.textContent = `${records.length} ${noun}${records.length === 1 ? '' : 's'}`;
-  modalTimeline.innerHTML = records.map(isAccount ? modalAccountCardHtml : modalRecordCardHtml).join('');
+  modalCountBadge.textContent = `${records.length} ${nounFor(records.length)}`;
+  modalTimeline.innerHTML = records.map(cardFn).join('');
   modalEmpty.classList.toggle('hidden', records.length > 0);
   modalFooter.textContent = query
-    ? `Showing ${records.length} of ${modalAllRecords.length} ${noun}${modalAllRecords.length === 1 ? '' : 's'} matching "${modalSearchInput.value.trim()}"`
-    : `Showing ${records.length} ${noun}${records.length === 1 ? '' : 's'} in this cell`;
+    ? `Showing ${records.length} of ${modalAllRecords.length} ${nounFor(modalAllRecords.length)} matching "${modalSearchInput.value.trim()}"`
+    : `Showing ${records.length} ${nounFor(records.length)} in this cell`;
   if (gsapReady) animateRowsIn(modalTimeline.querySelectorAll('.modal-timeline-item'));
 }
 
@@ -1591,7 +1637,9 @@ function openLeadModal(records, statusLabel, kind = 'lead') {
   modalSearchInput.value = '';
   modalSearchInput.placeholder = kind === 'account'
     ? 'Search by account name, priority, or vertical…'
-    : 'Search by name, company, or source…';
+    : kind === 'opportunity'
+      ? 'Search by opportunity, account, or source…'
+      : 'Search by name, company, or source…';
   modalRenderRecords();
   leadModal.classList.remove('hidden');
   const box = leadModal.querySelector('.modal-box');
@@ -1622,7 +1670,8 @@ document.addEventListener('click', (e) => {
   if (!cell || !cell.dataset.records) return;
   const records = JSON.parse(decodeURIComponent(cell.dataset.records));
   const statusLabel = cell.dataset.statusLabel || '';
-  openLeadModal(records, statusLabel, cell.dataset.recordKind === 'account' ? 'account' : 'lead');
+  const kind = ['account', 'opportunity'].includes(cell.dataset.recordKind) ? cell.dataset.recordKind : 'lead';
+  openLeadModal(records, statusLabel, kind);
 });
 
 leadModal.querySelector('.modal-close').addEventListener('click', closeLeadModal);
